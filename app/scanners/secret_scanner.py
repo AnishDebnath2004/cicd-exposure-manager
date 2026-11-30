@@ -20,6 +20,10 @@ class SecretScanner:
         "Hardcoded JWT Secret / Signing Key": (re.compile(r"(?i)(?:jwt_secret|jwt_key|signing_key|secret_key|master_key)\s*[:=]\s*['\"]([A-Za-z0-9_\-\+/=@!#%]{16,})['\"]"), SeverityLevel.HIGH),
         "Hardcoded Database Password": (re.compile(r"(?i)(?:db_password|database_password|db_pass)\s*[:=]\s*['\"]([^'\"\s]{8,})['\"]"), SeverityLevel.HIGH),
         "Hardcoded Cloud / API Secret Token": (re.compile(r"\b(?:sk_live_[0-9a-zA-Z]{24}|sq0atp-[0-9A-Za-z\-_]{22}|key-[0-9a-zA-Z]{32})\b"), SeverityLevel.CRITICAL),
+        "OpenAI / GenAI Secret Key": (re.compile(r"\b(?:sk-[a-zA-Z0-9]{48}|sk-proj-[a-zA-Z0-9_\-]{80,}|sk-ant-api03-[a-zA-Z0-9_\-]{93})\b"), SeverityLevel.CRITICAL),
+        "Google Cloud API Key": (re.compile(r"\b(AIza[0-9A-Za-z\-_]{35})\b"), SeverityLevel.CRITICAL),
+        "Slack Bot User Token": (re.compile(r"\b(xoxb-[0-9]{11,13}-[0-9]{11,13}-[a-zA-Z0-9]{24})\b"), SeverityLevel.HIGH),
+        "GitLab Personal Access Token": (re.compile(r"\b(glpat-[0-9a-zA-Z\-_]{20,})\b"), SeverityLevel.CRITICAL),
     }
 
     LOCK_FILES = {
@@ -133,6 +137,15 @@ class SecretScanner:
                 for token in tokens:
                     # Ignore known public integrity hashes (CSP / SRI hashes like sha256-...)
                     if token.startswith(("sha256-", "sha384-", "sha512-", "md5-")):
+                        continue
+                    # Ignore base64 data URIs and common MIME types
+                    if token.startswith(("data:", "image/", "font/", "application/")):
+                        continue
+                    # Ignore standard UUID formats (low security risk, high entropy)
+                    if len(token) == 36 and re.match(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$", token):
+                        continue
+                    # Ignore standard test/mock placeholder strings
+                    if any(p in token.lower() for p in ("placeholder", "example", "dummy", "test_token", "sample_")):
                         continue
                     entropy = self.shannon_entropy(token)
                     if entropy > self.entropy_threshold and not any(f.file_path == rel_path and f.line_number == line_idx for f in findings):

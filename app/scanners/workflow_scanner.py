@@ -11,7 +11,9 @@ class WorkflowScanner:
 
     def __init__(self):
         self.dangerous_triggers = ["pull_request_target", "workflow_run"]
-        self.injection_pattern = re.compile(r"\$\{\{\s*(github\.event\.issue\.title|github\.event\.pull_request\.title|github\.event\.comment\.body|github\.head_ref)\s*\}\}")
+        self.injection_pattern = re.compile(
+            r"\$\{\{\s*(?:github\.event\.(?:issue\.(?:title|body)|pull_request\.(?:title|body)|comment\.body|review\.body|head_commit\.message|inputs\.[a-zA-Z0-9_-]+)|github\.head_ref)\s*\}\}"
+        )
 
     def scan(self, base_path: str) -> List[Finding]:
         findings = []
