@@ -291,30 +291,48 @@ class RepoFetcher:
 
     @classmethod
     def extract_zip_archive(cls, zip_path: str, dest_dir: Optional[str] = None) -> str:
-        """Extracts a ZIP archive safely with path traversal protection."""
+        """Extracts a ZIP archive safely with path traversal and zip bomb protection."""
         if not dest_dir:
             dest_dir = tempfile.mkdtemp(prefix="shieldci_zip_", dir=settings.TEMP_SCAN_DIR)
 
         if not os.path.isfile(zip_path):
             raise FileNotFoundError(f"ZIP file not found: {zip_path}")
 
-        with zipfile.ZipFile(zip_path, "r") as zf:
-            # Path traversal check
-            for member in zf.namelist():
-                norm = os.path.normpath(member)
-                if norm.startswith("..") or os.path.isabs(norm):
-                    raise ValueError(f"Illegal path traversal detected in ZIP: {member}")
+        MAX_UNCOMPRESSED_BYTES = 250 * 1024 * 1024  # 250 MB
+        MAX_FILE_COUNT = 10_000
+        MAX_RATIO = 100
 
-            zf.extractall(dest_dir)
+        dest_dir_real = os.path.realpath(dest_dir)
+        total_uncompressed = 0
+
+        with zipfile.ZipFile(zip_path, "r") as zf:
+            infolist = zf.infolist()
+            if len(infolist) > MAX_FILE_COUNT:
+                raise ValueError(f"ZIP contains too many entries ({len(infolist)} > {MAX_FILE_COUNT})")
+
+            for info in infolist:
+                total_uncompressed += info.file_size
+                if total_uncompressed > MAX_UNCOMPRESSED_BYTES:
+                    raise ValueError(f"ZIP uncompressed payload exceeds limit of {MAX_UNCOMPRESSED_BYTES // (1024 * 1024)}MB")
+
+                if info.compress_size > 0 and (info.file_size / info.compress_size) > MAX_RATIO and info.file_size > 1024 * 1024:
+                    raise ValueError(f"Suspicious zip compression ratio detected for {info.filename}")
+
+                # Strict Zip Slip protection using canonical realpath check
+                target_path = os.path.realpath(os.path.join(dest_dir_real, info.filename))
+                if os.path.commonpath([dest_dir_real, target_path]) != dest_dir_real:
+                    raise ValueError(f"Illegal path traversal detected in ZIP: {info.filename}")
+
+            zf.extractall(dest_dir_real)
 
         # Check if zip unpacked into a single parent root directory (e.g. repo-main/)
-        entries = os.listdir(dest_dir)
+        entries = os.listdir(dest_dir_real)
         if len(entries) == 1:
-            single_entry = os.path.join(dest_dir, entries[0])
+            single_entry = os.path.join(dest_dir_real, entries[0])
             if os.path.isdir(single_entry):
                 return single_entry
 
-        return dest_dir
+        return dest_dir_real
 
     @classmethod
     def safe_cleanup(cls, path: Optional[str]):

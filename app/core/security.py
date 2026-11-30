@@ -52,7 +52,13 @@ def _resolve_secret_key() -> str:
         pass
 
     # Dynamic fallback derived from instance path and host context, preventing forged JWTs from public repo secrets
-    host_context = f"{os.path.abspath(__file__)}_{os.name}_{os.getenv('COMPUTERNAME', os.getenv('HOSTNAME', 'shieldci_host'))}"
+    project_seed = (
+        os.getenv("VERCEL_PROJECT_ID")
+        or os.getenv("VERCEL_GIT_REPO_ID")
+        or os.getenv("RENDER_SERVICE_ID")
+        or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    )
+    host_context = f"shieldci_token_secret_{project_seed}_{os.name}_{os.getenv('COMPUTERNAME', os.getenv('HOSTNAME', 'shieldci_host'))}"
     return hashlib.sha256(host_context.encode("utf-8")).hexdigest()
 
 

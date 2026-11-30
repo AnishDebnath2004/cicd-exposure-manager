@@ -22,14 +22,21 @@ except Exception:
     err_tb = traceback.format_exc()
     print("CRITICAL STARTUP ERROR IN VERCEL SERVERLESS FUNCTION:\n", err_tb, file=sys.stderr)
 
+    is_dev = os.getenv("APP_ENV", "production").lower() in ("development", "dev", "local") or os.getenv("DEBUG", "").lower() in ("true", "1")
+    detail_html = (
+        f"<pre style='background:#1e293b;color:#fca5a5;padding:1.5rem;border-radius:0.75rem;overflow:auto;font-size:13px;line-height:1.5;'>{err_tb}</pre>"
+        if is_dev else
+        "<p style='color:#94a3b8;'>Please check Vercel deployment logs for container initialization details.</p>"
+    )
+
     async def app(scope, receive, send):
         if scope.get("type") == "http":
             body = (
-                f"<!DOCTYPE html><html><head><title>ShieldCI Startup Error</title></head>"
+                f"<!DOCTYPE html><html><head><title>ShieldCI Service Unavailable</title></head>"
                 f"<body style='font-family:sans-serif;background:#090d16;color:#f8fafc;padding:2.5rem;'>"
-                f"<h2 style='color:#ef4444;'>ShieldCI Serverless Function Invocation Error</h2>"
-                f"<p style='color:#94a3b8;'>An unhandled exception occurred during serverless container initialization:</p>"
-                f"<pre style='background:#1e293b;color:#fca5a5;padding:1.5rem;border-radius:0.75rem;overflow:auto;font-size:13px;line-height:1.5;'>{err_tb}</pre>"
+                f"<h2 style='color:#ef4444;'>ShieldCI Initialization Error</h2>"
+                f"<p style='color:#94a3b8;'>A service startup exception occurred.</p>"
+                f"{detail_html}"
                 f"</body></html>"
             ).encode("utf-8")
             await send({

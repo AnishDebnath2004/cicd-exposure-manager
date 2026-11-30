@@ -215,7 +215,13 @@ class DatabaseScanner:
         # SSRF Protection: Ensure target is safe and not an internal cloud metadata or forbidden loopback target
         try:
             from app.core.security import validate_safe_host
-            is_safe, msg = validate_safe_host(host, port=port, allow_loopback=True)
+            from app.config import settings
+            allow_loopback = (
+                settings.APP_ENV == "development"
+                or bool(os.getenv("PYTEST_CURRENT_TEST"))
+                or os.getenv("SHIELDCI_ALLOW_LOOPBACK_TARGETS", "").lower() in ("true", "1", "yes")
+            )
+            is_safe, msg = validate_safe_host(host, port=port, allow_loopback=allow_loopback)
             if not is_safe:
                 findings.append(Finding(
                     id=str(uuid.uuid4()),

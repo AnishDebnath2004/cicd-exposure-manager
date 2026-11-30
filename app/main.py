@@ -138,7 +138,9 @@ def get_client_ip(request: Optional[Request] = None) -> str:
     if forwarded:
         ips = [ip.strip() for ip in forwarded.split(",") if ip.strip()]
         if ips:
-            return ips[0]
+            # Under standard reverse proxy chaining, the client cannot spoof the rightmost IP
+            # (which is appended by the nearest trusted edge proxy).
+            return ips[-1]
     if request.client and request.client.host:
         return request.client.host
     return "127.0.0.1"
@@ -195,6 +197,13 @@ async def lifespan(app: FastAPI):
     # Startup: Start background continuous scheduler only if not in serverless runtime
     if not settings.IS_SERVERLESS:
         scheduler.start()
+    elif not settings.DATABASE_URL:
+        print(
+            "[SHIELDCI WARNING] Running on serverless runtime without DATABASE_URL. "
+            "Data in /tmp will be ephemeral between cold starts. "
+            "Configure a PostgreSQL DATABASE_URL for permanent persistence.",
+            file=sys.stderr
+        )
     yield
     # Shutdown: Stop scheduler
     if not settings.IS_SERVERLESS:
