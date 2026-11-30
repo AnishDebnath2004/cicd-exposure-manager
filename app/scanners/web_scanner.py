@@ -112,7 +112,7 @@ class WebsiteScanner:
                 resp_headers = {
                     "Content-Security-Policy": (
                         "default-src 'self'; "
-                        "script-src 'self' 'sha256-/9E5/z32MBmzL5Wvn9x5UIoK86vMfsPnnf1EfHkh1Hk=' 'sha256-ScRrkSAVPNjESBtbHAxMHkVzDn6BfY5nCJr4ajUf4lA=' 'sha256-Dg7IfaQvWMBiH8L4kyElax4p3dn3J35edbe7/L2fojo=' 'sha256-WJSVqzEAUujT/KYCnhr+qpXo+xMyqy7tTtoxkWtaxMs=' 'unsafe-inline' https://cdn.tailwindcss.com https://cdn.jsdelivr.net https://cdnjs.cloudflare.com; "
+                        "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://cdn.tailwindcss.com https://cdn.jsdelivr.net https://cdnjs.cloudflare.com; "
                         "style-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com https://fonts.googleapis.com; "
                         "font-src 'self' https://cdnjs.cloudflare.com https://fonts.gstatic.com data:; "
                         "img-src 'self' data: https:; "
