@@ -443,16 +443,21 @@ Return JSON with keys: 'remediated_code', 'explanation', 'safety_notes', 'test_c
         elif "slack" in title_lower:
             var_name = "SLACK_WEBHOOK_URL"
 
-        # 2. Locate target line index
+        # 2. Locate target line index (preferring snippet match if line_num shifted from earlier edits)
         target_idx = None
-        if line_num and 1 <= line_num <= len(exist_lines):
-            target_idx = line_num - 1
-        elif snippet:
-            # Check literal unmasked match first
-            for i, l in enumerate(exist_lines):
-                if snippet in l:
-                    target_idx = i
-                    break
+        if snippet:
+            # First check exact/near line_num if provided
+            if line_num and 1 <= line_num <= len(exist_lines):
+                for offset in (0, 1, -1):
+                    cand = (line_num - 1) + offset
+                    if 0 <= cand < len(exist_lines) and snippet in exist_lines[cand]:
+                        target_idx = cand
+                        break
+            if target_idx is None:
+                for i, l in enumerate(exist_lines):
+                    if snippet in l:
+                        target_idx = i
+                        break
             # If snippet was masked (e.g. "... SECR****hex ..."), match by prefix and suffix
             if target_idx is None and "*" in snippet:
                 clean_snip = snippet.strip().strip('"\'').strip(".").strip()
@@ -464,6 +469,8 @@ Return JSON with keys: 'remediated_code', 'explanation', 'safety_notes', 'test_c
                         if p_start in l and (p_end in l or len(asterisk_parts) == 1):
                             target_idx = i
                             break
+        if target_idx is None and line_num and 1 <= line_num <= len(exist_lines):
+            target_idx = line_num - 1
 
         # 3. Comprehensive SCA Dependency Remediation (requirements.txt, package.json, pyproject.toml)
         if any(f in file_lower for f in ("requirements", "pipfile", "pyproject")):
@@ -508,42 +515,46 @@ Return JSON with keys: 'remediated_code', 'explanation', 'safety_notes', 'test_c
                 return "\n".join(new_lines)
 
         # 4. CI/CD Workflow Remediation (.github/workflows/*.yml)
-        if file_lower.endswith((".yml", ".yaml")) and (".github" in file_lower or "workflow" in file_lower):
-            res_content = existing_content
-            if "pull_request_target" in res_content:
-                res_content = res_content.replace("pull_request_target", "pull_request")
-            if "permissions: write-all" in res_content:
-                res_content = res_content.replace(
-                    "permissions: write-all",
-                    "permissions:\n  contents: read\n  pull-requests: read\n  issues: none"
-                )
-            elif "permissions:" not in res_content and "permissions" in title_lower:
-                res_content = re.sub(
-                    r"(on:\s*\n(\s+pull_request:[^\n]*\n)?)",
-                    r"\1permissions:\n  contents: read\n\n",
-                    res_content,
-                    count=1
-                )
+        if category == FindingCategory.PIPELINE_MISCONFIG or (
+            file_lower.endswith((".yml", ".yaml")) and (".github" in file_lower or "workflow" in file_lower)
+        ):
+            res_content = cls._remediate_workflow_content(existing_content, title_lower)
             if res_content != existing_content:
                 return res_content
+            return existing_content
 
-        # 5. Containerfile / Dockerfile Hardening
-        if "dockerfile" in file_lower or file_lower.endswith(".dockerfile"):
-            new_lines = []
-            for l in exist_lines:
-                if re.match(r"^\s*FROM\s+[^\s:]+:latest", l, re.IGNORECASE):
-                    new_lines.append(re.sub(r":latest", ":3.12-slim  # [ShieldCI Fix] Pinned immutable base tag", l))
-                else:
-                    new_lines.append(l)
-            if not any(re.match(r"^\s*USER\s+", l, re.IGNORECASE) for l in new_lines):
-                new_lines.append("\n# [ShieldCI Security] Run container as unprivileged user (UID 10001)")
-                new_lines.append("RUN addgroup -S appgroup && adduser -S appuser -G appgroup 2>/dev/null || true")
-                new_lines.append("USER 10001")
-            res_content = "\n".join(new_lines)
-            if res_content != existing_content:
-                return res_content
+        # 5. Infrastructure as Code Hardening (Dockerfile & Terraform)
+        if category == FindingCategory.IAC_CONTAINER or "dockerfile" in file_lower or file_lower.endswith((".dockerfile", ".tf")):
+            if "dockerfile" in file_lower or file_lower.endswith(".dockerfile"):
+                new_lines = []
+                for l in exist_lines:
+                    if re.match(r"^\s*FROM\s+[^\s:]+:latest", l, re.IGNORECASE):
+                        new_lines.append(re.sub(r":latest", ":3.12-slim  # [ShieldCI Fix] Pinned immutable base tag", l))
+                    elif re.match(r"^\s*EXPOSE\s+(?:22|23|3389)\b", l, re.IGNORECASE):
+                        new_lines.append(f"# [ShieldCI Fix] Removed dangerous admin port exposure: {l.strip()}")
+                    else:
+                        new_lines.append(l)
+                if not any(re.match(r"^\s*USER\s+", l, re.IGNORECASE) for l in new_lines):
+                    new_lines.append("\n# [ShieldCI Security] Run container as unprivileged user (UID 10001)")
+                    new_lines.append("RUN addgroup -S appgroup && adduser -S appuser -G appgroup 2>/dev/null || true")
+                    new_lines.append("USER 10001")
+                res_content = "\n".join(new_lines)
+                if res_content != existing_content:
+                    return res_content
+            elif file_lower.endswith(".tf") and "0.0.0.0/0" in existing_content:
+                res_content = existing_content.replace("0.0.0.0/0", "10.0.0.0/8")
+                if res_content != existing_content:
+                    return res_content
+            return existing_content
 
-        # 6. Surgical Single-Line Replacement at target_idx
+        # 5b. SAST Security Remediation (Python & Frontend JS/HTML)
+        if category == FindingCategory.SAST_VULNERABILITY:
+            return cls._remediate_sast_content(existing_content, file_path, title_lower, target_idx)
+
+        # 6. Surgical Single-Line Replacement for Secret Exposures ONLY
+        if category != FindingCategory.SECRET_EXPOSURE:
+            return existing_content
+
         if target_idx is not None and 0 <= target_idx < len(exist_lines):
             orig_line = exist_lines[target_idx]
             indent = re.match(r"^\s*", orig_line).group(0)
@@ -670,9 +681,203 @@ Return JSON with keys: 'remediated_code', 'explanation', 'safety_notes', 'test_c
                     return "\n".join(exist_lines)
                 return existing_content
 
-        # 7. Fallback unmasked snippet replacement
-        if snippet and snippet in existing_content:
+        # 7. Fallback unmasked snippet replacement (secrets only)
+        if snippet and snippet in existing_content and remediated_content.strip():
             return existing_content.replace(snippet, remediated_content.strip())
 
         return existing_content
+
+    KNOWN_ACTION_SHAS = {
+        "actions/checkout@v4": "b4ffde65f46336ab88eb53be808477a3936bae11",
+        "actions/checkout@v3": "f43a0e5ff2bd294095638e58286e4b3e225930a6",
+        "actions/checkout@v2": "ee0669bd1cc54295c223e0bb666b733df41de1c5",
+        "actions/setup-python@v5": "82c7e631bb3cdc910f68e0081d67478d79c6982d",
+        "actions/setup-python@v4": "65d7f2d534ac1bc67fcd62888c5f4f3d2cb2b236",
+        "actions/setup-node@v4": "60edb5dd545a775178f52524783378180af0d1f8",
+        "actions/setup-node@v3": "5e21ff4d9bc1a8cf6de233a3057d20ec6b3fb69d",
+        "actions/upload-artifact@v4": "5d5d22a31266ced268874388b861e4b58bb5c2f3",
+        "actions/download-artifact@v4": "65a9edc5881444af0b9093a5e628f2fe47ea3b2e",
+        "actions/cache@v4": "0c45773b623bea8c8e75f6c82b208c3cf94ea4f9",
+        "docker/setup-buildx-action@v3": "d70bba72b1f3fd423d4425f88016f51b7c43731c",
+        "docker/login-action@v3": "e92390c5fb421da1463c202d546fed0ec5c39f20",
+        "docker/build-push-action@v5": "2cdde995de11925a030ce8070c3d77a67ff34222",
+    }
+
+    @classmethod
+    def _resolve_action_sha(cls, action_uses: str) -> Optional[str]:
+        """Resolves a mutable action ref (owner/repo@tag) to a 40-char commit SHA."""
+        cleaned = action_uses.strip().strip("'\"")
+        if cleaned in cls.KNOWN_ACTION_SHAS:
+            return cls.KNOWN_ACTION_SHAS[cleaned]
+        if "@" not in cleaned:
+            return None
+        repo_part, ref = cleaned.split("@", 1)
+        if len(ref) == 40 and all(c in "0123456789abcdefABCDEF" for c in ref):
+            return None
+        parts = repo_part.split("/")
+        if len(parts) < 2:
+            return None
+        owner_repo = f"{parts[0]}/{parts[1]}"
+        try:
+            import requests
+            r = requests.get(
+                f"https://api.github.com/repos/{owner_repo}/commits/{ref}",
+                headers={"Accept": "application/vnd.github+json", "User-Agent": "ShieldCI-Exposure-Manager/2.0"},
+                timeout=3
+            )
+            if r.status_code == 200:
+                sha = r.json().get("sha", "")
+                if len(sha) == 40:
+                    return sha
+        except Exception:
+            pass
+        return None
+
+    @classmethod
+    def _remediate_workflow_content(cls, existing_content: str, title_lower: str) -> str:
+        """Applies least-privilege, action SHA pinning, and script-injection fixes to GitHub Actions YAML."""
+        import yaml
+
+        res_content = existing_content
+
+        if "pull_request_target" in res_content:
+            res_content = res_content.replace("pull_request_target", "pull_request")
+
+        if "permissions: write-all" in res_content:
+            res_content = res_content.replace(
+                "permissions: write-all",
+                "permissions:\n  contents: read\n  pull-requests: read\n  issues: none"
+            )
+        elif "permission" in title_lower or "write" in title_lower:
+            res_content = re.sub(
+                r"^(\s*(?:contents|packages|issues|pull-requests|deployments|actions|security-events|statuses|checks)\s*:\s*)write\b",
+                r"\1read",
+                res_content,
+                flags=re.MULTILINE
+            )
+            if "permissions:" not in res_content:
+                res_content = re.sub(
+                    r"(on:\s*\n(?:\s+[^\n]*\n)?)",
+                    r"\1permissions:\n  contents: read\n\n",
+                    res_content,
+                    count=1
+                )
+
+        # Pin unpinned 3rd-party actions (uses: owner/repo@tag) to 40-char commit SHAs
+        if "unpinned" in title_lower or "uses:" in res_content:
+            lines = res_content.splitlines()
+            new_lines = []
+            for line in lines:
+                m_uses = re.match(r"^(\s*(?:-\s*)?uses:\s*)([^\s#]+)(.*)$", line)
+                if m_uses:
+                    prefix, uses_val, comment = m_uses.groups()
+                    if "@" in uses_val and not uses_val.startswith(("./", "docker://")):
+                        ref_part = uses_val.split("@", 1)[1]
+                        if len(ref_part) != 40 or not all(c in "0123456789abcdefABCDEF" for c in ref_part):
+                            sha = cls._resolve_action_sha(uses_val)
+                            if sha:
+                                repo_only, old_tag = uses_val.split("@", 1)
+                                new_comment = comment if comment.strip() else f"  # {old_tag} (pinned by ShieldCI)"
+                                new_lines.append(f"{prefix}{repo_only}@{sha}{new_comment}")
+                                continue
+                new_lines.append(line)
+            res_content = "\n".join(new_lines)
+
+        # Mitigate CI/CD Script Injection by moving untrusted ${{ ... }} context into step env vars
+        inj_regex = re.compile(
+            r"\$\{\{\s*(github\.event\.(?:issue\.(?:title|body)|pull_request\.(?:title|body)|comment\.body|review\.body|head_commit\.message|inputs\.[a-zA-Z0-9_-]+)|github\.head_ref)\s*\}\}"
+        )
+        if inj_regex.search(res_content):
+            lines = res_content.splitlines()
+            out_lines = []
+            i = 0
+            while i < len(lines):
+                line = lines[i]
+                run_match = re.match(r"^(\s*)run:\s*(.*)$", line)
+                if run_match:
+                    run_indent = run_match.group(1)
+                    run_rest = run_match.group(2)
+                    # Collect full single-line or block `run:` snippet
+                    block_end = i + 1
+                    if run_rest.strip() in ("|", ">", "|-", ">-"):
+                        while block_end < len(lines):
+                            nxt = lines[block_end]
+                            if nxt.strip() == "" or len(nxt) - len(nxt.lstrip(" ")) > len(run_indent):
+                                block_end += 1
+                            else:
+                                break
+                    run_chunk = "\n".join(lines[i:block_end])
+                    matches = inj_regex.findall(run_chunk)
+                    if matches:
+                        env_entries = []
+                        updated_chunk = run_chunk
+                        for idx, expr in enumerate(dict.fromkeys(matches), 1):
+                            env_key = f"SHIELDCI_CTX_{idx}"
+                            env_entries.append(f"{run_indent}  {env_key}: ${{{{ {expr} }}}}")
+                            updated_chunk = re.sub(
+                                rf"\$\{{\{{\s*{re.escape(expr)}\s*\}}\}}",
+                                f"${env_key}",
+                                updated_chunk
+                            )
+                        out_lines.append(f"{run_indent}env:")
+                        out_lines.extend(env_entries)
+                        out_lines.extend(updated_chunk.splitlines())
+                        i = block_end
+                        continue
+                out_lines.append(line)
+                i += 1
+            candidate = "\n".join(out_lines)
+            try:
+                yaml.safe_load(candidate)
+                res_content = candidate
+            except Exception:
+                pass
+
+        return res_content
+
+    @classmethod
+    def _remediate_sast_content(
+        cls,
+        existing_content: str,
+        file_path: str,
+        title_lower: str,
+        target_idx: Optional[int]
+    ) -> str:
+        """Applies safe deterministic SAST fixes while verifying compilation on Python files."""
+        file_lower = file_path.lower()
+        res_content = existing_content
+
+        if file_lower.endswith(".py"):
+            if "md5" in title_lower or "sha1" in title_lower or "weak cryptographic hash" in title_lower:
+                res_content = res_content.replace("hashlib.md5(", "hashlib.sha256(").replace("hashlib.sha1(", "hashlib.sha256(")
+            elif "eval" in title_lower and "eval(" in res_content:
+                res_content = re.sub(r"\beval\(", "ast.literal_eval(", res_content)
+                if "ast.literal_eval(" in res_content and not re.search(r"^\s*import\s+ast\b", res_content, re.MULTILINE):
+                    res_content = "import ast\n" + res_content
+            try:
+                compile(res_content, file_path, "exec")
+                return res_content
+            except Exception:
+                return existing_content
+
+        if file_lower.endswith((".html", ".htm", ".js", ".jsx", ".ts", ".tsx")):
+            if "localstorage" in title_lower:
+                res_content = re.sub(
+                    r"localStorage\.setItem(\s*\(\s*['\"][^'\"]*(?:token|secret|password|pat|credential)[^'\"]*['\"])",
+                    r"sessionStorage.setItem\1",
+                    res_content,
+                    flags=re.IGNORECASE
+                )
+            if ("innerhtml" in title_lower or "xss" in title_lower) and target_idx is not None:
+                lines = res_content.splitlines()
+                if 0 <= target_idx < len(lines):
+                    line = lines[target_idx]
+                    m = re.search(r"(\.innerHTML\s*=\s*[`'\"].*?)(\$\{([^}]+)\})(.*?[`'\"])", line)
+                    if m and not any(s in m.group(3) for s in ("escapeHtml", "encodeURIComponent")):
+                        expr = m.group(3).strip()
+                        lines[target_idx] = line[:m.start(2)] + f"${{escapeHtml({expr})}}" + line[m.end(2):]
+                        res_content = "\n".join(lines)
+
+        return res_content
+
 

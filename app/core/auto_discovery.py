@@ -247,7 +247,7 @@ class AutoDiscoveryEngine:
                 except Exception:
                     pass
 
-        deployed_env = os.getenv("DEPLOYED_WEB_URL", "https://cicd-exposure-manager.vercel.app").strip()
+        deployed_env = os.getenv("DEPLOYED_WEB_URL", "").strip()
         if deployed_env and deployed_env.startswith("http"):
             web_targets.add(deployed_env)
 

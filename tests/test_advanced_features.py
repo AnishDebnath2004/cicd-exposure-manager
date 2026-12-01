@@ -620,3 +620,58 @@ def test_batch_pr_web_and_db_only_findings_create_pr(monkeypatch):
         findings=[web_f2]
     )
     assert _resolve_repo_target_from_scan("cicd-exposure-manager", web_scan) == "cicd-exposure-manager"
+
+
+def test_full_remediation_eliminates_remaining_findings_and_ghost_web_targets():
+    """Verifies unrelated repos do not inherit ShieldCI's Vercel URL and batch remediation clears all code/workflow findings."""
+    import os
+    import shutil
+    import tempfile
+    from app.core.orchestrator import ExposureOrchestrator
+    from app.core.auto_discovery import AutoDiscoveryEngine
+    from app.models.schemas import ScanRequest
+
+    with tempfile.TemporaryDirectory() as td:
+        target = os.path.join(td, "repo")
+        shutil.copytree("sample_vulnerable_repo", target)
+
+        disc = AutoDiscoveryEngine().discover(target)
+        assert "https://cicd-exposure-manager.vercel.app" not in disc.discovered_web_targets
+
+        orch = ExposureOrchestrator()
+        before = orch.run_scan(ScanRequest(target=target))
+        assert len(before.findings) >= 8
+
+        for f in before.findings:
+            fpath = os.path.join(target, f.file_path)
+            if os.path.isfile(fpath):
+                with open(fpath, "r", encoding="utf-8") as fp:
+                    orig = fp.read()
+                updated = AIRemediator.merge_fix_into_existing(
+                    existing_content=orig,
+                    file_path=f.file_path,
+                    remediated_content="",
+                    finding_title=f.title,
+                    finding=f
+                )
+                with open(fpath, "w", encoding="utf-8") as fp:
+                    fp.write(updated)
+
+        after = orch.run_scan(ScanRequest(target=target))
+        assert len(after.findings) == 0, f"Expected 0 findings after remediation, got: {after.findings}"
+
+    # Verify non-secret YAML actions aren't corrupted into secrets if SHA cannot be resolved
+    custom_yml = "name: CI\non: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: custom-org/private-action@v1\n"
+    f_unpinned = Finding(
+        id="wf-custom",
+        category=FindingCategory.PIPELINE_MISCONFIG,
+        severity=SeverityLevel.MEDIUM,
+        title="Unpinned 3rd-Party Action in Job 'test'",
+        description="Unpinned",
+        file_path=".github/workflows/ci.yml",
+        line_number=7,
+        snippet="uses: custom-org/private-action@v1",
+        remediation_advice="Pin SHA"
+    )
+    merged_yml = AIRemediator.merge_fix_into_existing(custom_yml, ".github/workflows/ci.yml", "", f_unpinned.title, finding=f_unpinned)
+    assert "secrets.APP_SECRET_TOKEN" not in merged_yml
