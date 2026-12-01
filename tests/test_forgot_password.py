@@ -227,6 +227,10 @@ def test_ui_forgot_password_elements_and_controllers_present():
 
     with open(html_path, "r", encoding="utf-8") as f:
         html = f.read()
+    js_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "app", "static", "app.js")
+    if os.path.isfile(js_path):
+        with open(js_path, "r", encoding="utf-8") as jf:
+            html += "\n" + jf.read()
 
     # 1. Check Controller functions
     required_functions = [

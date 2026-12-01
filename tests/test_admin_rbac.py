@@ -192,6 +192,10 @@ def test_admin_section_visibility_in_frontend():
 
     with open(html_path, "r", encoding="utf-8") as f:
         html_content = f.read()
+    js_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "app", "static", "app.js")
+    if os.path.exists(js_path):
+        with open(js_path, "r", encoding="utf-8") as jf:
+            html_content += "\n" + jf.read()
 
     # 1. Nav tab is hidden by default in raw HTML
     assert 'id="navTab-admin"' in html_content
