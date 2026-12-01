@@ -458,15 +458,20 @@ Return JSON with keys: 'remediated_code', 'explanation', 'safety_notes', 'test_c
                     if snippet in l:
                         target_idx = i
                         break
-            # If snippet was masked (e.g. "... SECR****hex ..."), match by prefix and suffix
-            if target_idx is None and "*" in snippet:
-                clean_snip = snippet.strip().strip('"\'').strip(".").strip()
-                asterisk_parts = [p.strip() for p in clean_snip.split("*") if len(p.strip()) >= 3]
-                if asterisk_parts:
-                    p_start = asterisk_parts[0]
-                    p_end = asterisk_parts[-1]
+            # If snippet was masked (e.g. "... SECR****hex ..." or "Token: 9fK2...0sAe"), match by prefix & suffix
+            if target_idx is None and ("*" in snippet or "..." in snippet):
+                clean_snip = snippet.strip()
+                if clean_snip.lower().startswith("token:"):
+                    clean_snip = clean_snip[6:].strip()
+                    parts = [p.strip() for p in clean_snip.split("...") if len(p.strip()) >= 3]
+                else:
+                    clean_snip = clean_snip.strip('"\'').strip(".").strip()
+                    parts = [p.strip() for p in clean_snip.split("*") if len(p.strip()) >= 3]
+                if parts:
+                    p_start = parts[0]
+                    p_end = parts[-1]
                     for i, l in enumerate(exist_lines):
-                        if p_start in l and (p_end in l or len(asterisk_parts) == 1):
+                        if p_start in l and (p_end in l or len(parts) == 1):
                             target_idx = i
                             break
         if target_idx is None and line_num and 1 <= line_num <= len(exist_lines):
@@ -528,8 +533,13 @@ Return JSON with keys: 'remediated_code', 'explanation', 'safety_notes', 'test_c
             if "dockerfile" in file_lower or file_lower.endswith(".dockerfile"):
                 new_lines = []
                 for l in exist_lines:
-                    if re.match(r"^\s*FROM\s+[^\s:]+:latest", l, re.IGNORECASE):
+                    if re.match(r"^\s*FROM\s+[^\s:]+:latest\b", l, re.IGNORECASE):
                         new_lines.append(re.sub(r":latest", ":3.12-slim  # [ShieldCI Fix] Pinned immutable base tag", l))
+                    elif re.match(r"^\s*FROM\s+([^\s:]+)(\s*(?:AS\s+\S+)?)\s*$", l, re.IGNORECASE):
+                        m_untagged = re.match(r"^(\s*FROM\s+)([^\s:]+)(\s*(?:AS\s+\S+)?)\s*$", l, re.IGNORECASE)
+                        img_name = m_untagged.group(2)
+                        pinned_tag = "3.12-slim" if "python" in img_name.lower() else ("20-alpine" if "node" in img_name.lower() else ("3.19" if "alpine" in img_name.lower() else "stable-slim"))
+                        new_lines.append(f"{m_untagged.group(1)}{img_name}:{pinned_tag}{m_untagged.group(3)}  # [ShieldCI Fix] Pinned base tag")
                     elif re.match(r"^\s*EXPOSE\s+(?:22|23|3389)\b", l, re.IGNORECASE):
                         new_lines.append(f"# [ShieldCI Fix] Removed dangerous admin port exposure: {l.strip()}")
                     else:
@@ -551,9 +561,29 @@ Return JSON with keys: 'remediated_code', 'explanation', 'safety_notes', 'test_c
         if category == FindingCategory.SAST_VULNERABILITY:
             return cls._remediate_sast_content(existing_content, file_path, title_lower, target_idx)
 
-        # 6. Surgical Single-Line Replacement for Secret Exposures ONLY
+        # 6. Surgical Single-Line / Block Replacement for Secret Exposures ONLY
         if category != FindingCategory.SECRET_EXPOSURE:
             return existing_content
+
+        # Handle Private RSA/SSH/EC PEM key files or blocks safely
+        if "private" in title_lower or file_lower.endswith((".pem", ".key")) or "BEGIN " in existing_content and "PRIVATE KEY-----" in existing_content:
+            redacted_lines = []
+            in_pem = False
+            changed_pem = False
+            for l in exist_lines:
+                if "BEGIN" in l and "PRIVATE KEY-----" in l:
+                    in_pem = True
+                    changed_pem = True
+                    redacted_lines.append("# [ShieldCI Fix] Private key removed from source control. Load from Vault / Secrets Manager.")
+                    continue
+                if in_pem:
+                    if "END" in l and "PRIVATE KEY-----" in l:
+                        in_pem = False
+                    redacted_lines.append("# [REDACTED_BY_SHIELDCI]")
+                    continue
+                redacted_lines.append(l)
+            if changed_pem:
+                return "\n".join(redacted_lines)
 
         if target_idx is not None and 0 <= target_idx < len(exist_lines):
             orig_line = exist_lines[target_idx]
@@ -568,24 +598,24 @@ Return JSON with keys: 'remediated_code', 'explanation', 'safety_notes', 'test_c
                 )):
                     return existing_content
 
+                trailing_comma = "," if orig_line.rstrip().endswith(",") else ""
                 dict_match = re.match(r'^(\s*[\'"][a-zA-Z0-9_\-]+[\'"]\s*:\s*)(.*)$', orig_line)
                 var_match = re.match(r'^(\s*[a-zA-Z0-9_]+\s*=\s*)(.*)$', orig_line)
 
                 if dict_match:
                     prefix = dict_match.group(1)
-                    exist_lines[target_idx] = f'{prefix}os.getenv("{var_name}", "")'
+                    exist_lines[target_idx] = f'{prefix}os.getenv("{var_name}", ""){trailing_comma}'
                 elif var_match:
                     prefix = var_match.group(1)
-                    exist_lines[target_idx] = f'{prefix}os.getenv("{var_name}", "")'
+                    exist_lines[target_idx] = f'{prefix}os.getenv("{var_name}", ""){trailing_comma}'
                 elif snippet and snippet in orig_line:
                     # Only replace the exact unmasked snippet, never arbitrary substrings
                     exist_lines[target_idx] = orig_line.replace(snippet, f'os.getenv("{var_name}", "")')
                 else:
                     strip_match = re.search(r'(\)\.strip\(\)\s*,?\s*)$', orig_line)
-                    comma_match = orig_line.rstrip().endswith(',')
                     if strip_match and any(q in orig_line for q in ('"', "'")):
                         exist_lines[target_idx] = f'{indent}os.getenv("{var_name}", ""){strip_match.group(1)}'
-                    elif comma_match and any(q in orig_line for q in ('"', "'")):
+                    elif trailing_comma and any(q in orig_line for q in ('"', "'")):
                         exist_lines[target_idx] = f'{indent}os.getenv("{var_name}", ""),'
                     else:
                         # Safety Guard 2: If line is not a recognizable assignment, do NOT overwrite it
@@ -703,12 +733,16 @@ Return JSON with keys: 'remediated_code', 'explanation', 'safety_notes', 'test_c
         "docker/build-push-action@v5": "2cdde995de11925a030ce8070c3d77a67ff34222",
     }
 
+    _action_sha_cache: Dict[str, Optional[str]] = {}
+
     @classmethod
     def _resolve_action_sha(cls, action_uses: str) -> Optional[str]:
         """Resolves a mutable action ref (owner/repo@tag) to a 40-char commit SHA."""
         cleaned = action_uses.strip().strip("'\"")
         if cleaned in cls.KNOWN_ACTION_SHAS:
             return cls.KNOWN_ACTION_SHAS[cleaned]
+        if cleaned in cls._action_sha_cache:
+            return cls._action_sha_cache[cleaned]
         if "@" not in cleaned:
             return None
         repo_part, ref = cleaned.split("@", 1)
@@ -728,17 +762,24 @@ Return JSON with keys: 'remediated_code', 'explanation', 'safety_notes', 'test_c
             if r.status_code == 200:
                 sha = r.json().get("sha", "")
                 if len(sha) == 40:
+                    cls._action_sha_cache[cleaned] = sha
                     return sha
         except Exception:
             pass
+        cls._action_sha_cache[cleaned] = None
         return None
 
     @classmethod
     def _remediate_workflow_content(cls, existing_content: str, title_lower: str) -> str:
-        """Applies least-privilege, action SHA pinning, and script-injection fixes to GitHub Actions YAML."""
+        """Applies least-privilege, action SHA pinning, GitLab SSH, and script-injection fixes."""
         import yaml
 
         res_content = existing_content
+
+        # GitLab CI SSH strict host key checking
+        if "strictHostKeyChecking=no" in res_content or "dangerouslyDisableHostKeyChecking" in res_content:
+            res_content = res_content.replace("strictHostKeyChecking=no", "StrictHostKeyChecking=yes")
+            res_content = res_content.replace("dangerouslyDisableHostKeyChecking", "StrictHostKeyChecking=yes")
 
         if "pull_request_target" in res_content:
             res_content = res_content.replace("pull_request_target", "pull_request")
@@ -854,6 +895,45 @@ Return JSON with keys: 'remediated_code', 'explanation', 'safety_notes', 'test_c
                 res_content = re.sub(r"\beval\(", "ast.literal_eval(", res_content)
                 if "ast.literal_eval(" in res_content and not re.search(r"^\s*import\s+ast\b", res_content, re.MULTILINE):
                     res_content = "import ast\n" + res_content
+            elif "exec" in title_lower and re.search(r"\bexec\(", res_content):
+                res_content = re.sub(r"\bexec\([^\n]*\)", 'raise RuntimeError("Dynamic exec() disabled by ShieldCI")', res_content)
+            elif "pickle" in title_lower:
+                res_content = res_content.replace("_pickle.loads(", "json.loads(").replace("pickle.loads(", "json.loads(").replace("pickle.load(", "json.load(")
+                if ("json.loads(" in res_content or "json.load(" in res_content) and not re.search(r"^\s*import\s+json\b", res_content, re.MULTILINE):
+                    res_content = "import json\n" + res_content
+            elif "blocking" in title_lower or "asyncio" in title_lower:
+                res_content = re.sub(
+                    r"\b(requests\.(?:get|post|put|delete)|urllib\.request\.urlopen)\s*\(",
+                    r"await asyncio.to_thread(\1, ",
+                    res_content
+                )
+                if "asyncio.to_thread(" in res_content and not re.search(r"^\s*import\s+asyncio\b", res_content, re.MULTILINE):
+                    res_content = "import asyncio\n" + res_content
+            elif "ssrf" in title_lower or "socket" in title_lower:
+                lines = res_content.splitlines()
+                new_lines = []
+                injected = False
+                for line in lines:
+                    m_sock = re.match(r"^(\s*)(.*socket\.create_connection\(\s*\(\s*([^,\)]+).*)$", line)
+                    if m_sock and not injected:
+                        ind, _, host_expr = m_sock.groups()
+                        host_clean = host_expr.strip()
+                        new_lines.append(f"{ind}_resolved_ip = ipaddress.ip_address(socket.gethostbyname({host_clean}))  # [ShieldCI SSRF Guard]")
+                        new_lines.append(f"{ind}if _resolved_ip.is_private or _resolved_ip.is_loopback or _resolved_ip.is_link_local:")
+                        new_lines.append(f'{ind}    raise ValueError("SSRF Protection: private or loopback target blocked")')
+                        injected = True
+                    new_lines.append(line)
+                if injected:
+                    if not re.search(r"^\s*import\s+ipaddress\b", res_content, re.MULTILINE):
+                        new_lines.insert(0, "import ipaddress")
+                    res_content = "\n".join(new_lines)
+            elif "x-forwarded-for" in title_lower:
+                lines = res_content.splitlines()
+                xff_re = re.compile(r"""request\.headers\.get\(\s*["']X-Forwarded-For["']\s*\)[^\n;]*""")
+                res_content = xff_re.sub(
+                    'request.headers.get("X-Real-IP") or (request.client.host if getattr(request, "client", None) else "127.0.0.1")',
+                    "\n".join(lines)
+                )
             try:
                 compile(res_content, file_path, "exec")
                 return res_content
@@ -868,15 +948,18 @@ Return JSON with keys: 'remediated_code', 'explanation', 'safety_notes', 'test_c
                     res_content,
                     flags=re.IGNORECASE
                 )
-            if ("innerhtml" in title_lower or "xss" in title_lower) and target_idx is not None:
+            if "innerhtml" in title_lower or "xss" in title_lower:
                 lines = res_content.splitlines()
-                if 0 <= target_idx < len(lines):
-                    line = lines[target_idx]
+                candidate_indices = [target_idx] if (target_idx is not None and 0 <= target_idx < len(lines)) else []
+                candidate_indices.extend(i for i in range(len(lines)) if i != target_idx)
+                for idx in candidate_indices:
+                    line = lines[idx]
                     m = re.search(r"(\.innerHTML\s*=\s*[`'\"].*?)(\$\{([^}]+)\})(.*?[`'\"])", line)
-                    if m and not any(s in m.group(3) for s in ("escapeHtml", "encodeURIComponent")):
+                    if m and not any(s in m.group(3) for s in ("escapeHtml", "encodeURIComponent", "textContent", "innerText")):
                         expr = m.group(3).strip()
-                        lines[target_idx] = line[:m.start(2)] + f"${{escapeHtml({expr})}}" + line[m.end(2):]
+                        lines[idx] = line[:m.start(2)] + f"${{escapeHtml({expr})}}" + line[m.end(2):]
                         res_content = "\n".join(lines)
+                        break
 
         return res_content
 

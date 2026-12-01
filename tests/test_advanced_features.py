@@ -675,3 +675,175 @@ def test_full_remediation_eliminates_remaining_findings_and_ghost_web_targets():
     )
     merged_yml = AIRemediator.merge_fix_into_existing(custom_yml, ".github/workflows/ci.yml", "", f_unpinned.title, finding=f_unpinned)
     assert "secrets.APP_SECRET_TOKEN" not in merged_yml
+
+
+def test_batch_pr_clears_all_30_plus_severities_to_zero(monkeypatch):
+    """End-to-end verification: repo with 30+ severities -> batch PR -> merge to main -> re-audit finds 0 severities."""
+    import os
+    import base64
+    import tempfile
+    import requests
+    from app.core.orchestrator import ExposureOrchestrator
+    from app.models.schemas import ScanRequest
+
+    with tempfile.TemporaryDirectory() as td:
+        os.makedirs(os.path.join(td, ".github", "workflows"), exist_ok=True)
+        with open(os.path.join(td, ".github", "workflows", "ci.yml"), "w", encoding="utf-8") as f:
+            f.write("""name: CI
+on: pull_request_target
+permissions: write-all
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+      - name: Echo PR
+        run: |
+          echo "PR: ${{ github.event.pull_request.title }}"
+      - name: Multi
+        run: |
+          echo "Body: ${{ github.event.issue.body }}"
+          echo "Head: ${{ github.head_ref }}"
+""")
+        with open(os.path.join(td, ".github", "workflows", "deploy.yml"), "w", encoding="utf-8") as f:
+            f.write("""name: Deploy
+on: [push]
+permissions:
+  contents: write
+  packages: write
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v3
+      - uses: actions/upload-artifact@v4
+""")
+        with open(os.path.join(td, ".gitlab-ci.yml"), "w", encoding="utf-8") as f:
+            f.write("deploy:\n  script:\n    - ssh -o strictHostKeyChecking=no user@host\n")
+
+        aws_k = "AKIA" + "IOSFODNN7ABCDEFG"
+        gh_k = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
+        gl_k = "glpat-" + "1234567890abcdefghij"
+        gcp_k = "AIza" + "SyDaGmWKa4JsXZ-HjGw7ISLn_3namBGt5x"
+        slack_hook = "https://hooks.slack.com/services/" + "T00000000/B00000000/XXXXXXXXXXXXXXXXXXXXXXXX"
+        stripe_k = "sk_live_" + "51H8x9y2z3a4b5c6d7e8f9g0h"
+        high_ent = "9fK2mQp8vX4zR7wL1nB6cY3tH5jD0sAe"
+
+        with open(os.path.join(td, "config.py"), "w", encoding="utf-8") as f:
+            f.write(
+                f'AWS_ACCESS = "{aws_k}"\n'
+                f'GITHUB_PAT = "{gh_k}"\n'
+                f'JWT_SECRET = "super_jwt_signing_key_99887766"\n'
+                f'DB_PASSWORD = "ProdDbPassword!987"\n'
+                f'client_cfg = dict(\n    api_key="{gcp_k}",\n    timeout=10,\n)\n'
+                f'RAW_TOKEN = "{high_ent}"\n'
+            )
+        with open(os.path.join(td, "frontend.js"), "w", encoding="utf-8") as f:
+            f.write(
+                f'const SLACK_URL = "{slack_hook}";\n'
+                f'const GITLAB_PAT = "{gl_k}";\n'
+                f'const cfg = {{\n  api_key: "{stripe_k}"\n}};\n'
+            )
+        with open(os.path.join(td, "settings.json"), "w", encoding="utf-8") as f:
+            f.write(f'{{\n  "api_key": "{high_ent}",\n  "secret_key": "my_prod_master_signing_secret_val"\n}}\n')
+        with open(os.path.join(td, ".env"), "w", encoding="utf-8") as f:
+            f.write(f"AWS_ACCESS_KEY_ID={aws_k}\nDB_PASSWORD=UltraSecretDbPass123!\n")
+        with open(os.path.join(td, "id_rsa.pem"), "w", encoding="utf-8") as f:
+            f.write("-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA7V5k9x1mQp8vX4zR7wL1nB6cY3tH5jD0sAe9fK2mQp8vX4zR\n-----END RSA PRIVATE KEY-----\n")
+        with open(os.path.join(td, "requirements.txt"), "w", encoding="utf-8") as f:
+            f.write("requests==2.28.0\nurllib3==1.26.15\npyyaml==5.3.1\nflask==2.1.0\ndjango==4.1.0\n")
+        with open(os.path.join(td, "Dockerfile"), "w", encoding="utf-8") as f:
+            f.write('FROM python\nEXPOSE 22\nEXPOSE 3389\nCOPY . /app\nCMD ["python", "config.py"]\n')
+        with open(os.path.join(td, "main.tf"), "w", encoding="utf-8") as f:
+            f.write('resource "aws_security_group" "web" {\n  ingress {\n    cidr_blocks = ["0.0.0.0/0"]\n  }\n}\n')
+        with open(os.path.join(td, "app_vuln.py"), "w", encoding="utf-8") as f:
+            f.write(
+                "import hashlib\nimport pickle\nimport socket\nimport requests\n\n"
+                "def calc_eval(expr):\n    return eval(expr)\n\n"
+                "def load_data(blob):\n    return pickle.loads(blob)\n\n"
+                "def hash_pw(pw):\n    return hashlib.md5(pw.encode()).hexdigest()\n\n"
+                'async def fetch_api():\n    return requests.get("https://example.com", timeout=5)\n\n'
+                "def probe(host, port):\n    with socket.create_connection((host, port), timeout=3):\n        pass\n\n"
+                'def client_ip(request):\n    return request.headers.get("X-Forwarded-For").split(",")[0]\n'
+            )
+        with open(os.path.join(td, "ui.html"), "w", encoding="utf-8") as f:
+            f.write(
+                '<html><body><div id="out"></div><script>\n'
+                "function show(err) {\n"
+                "  document.getElementById('out').innerHTML = `<div>${err.msg}</div>`;\n"
+                "  localStorage.setItem('auth_token', err.tok);\n"
+                "}\n</script></body></html>\n"
+            )
+
+        orch = ExposureOrchestrator()
+        before = orch.run_scan(ScanRequest(target=td))
+        assert len(before.findings) >= 30, f"Expected >= 30 findings, got {len(before.findings)}"
+
+        class MockResp:
+            def __init__(self, status_code, payload=None):
+                self.status_code = status_code
+                self._payload = payload or {}
+
+            def json(self):
+                return self._payload
+
+            def raise_for_status(self):
+                if self.status_code >= 400:
+                    raise requests.HTTPError(f"HTTP {self.status_code}")
+
+        def fake_get(url, headers=None, timeout=10):
+            if url.endswith("/repos/octocat/monster"):
+                return MockResp(200, {"default_branch": "main"})
+            if "/git/ref/heads/main" in url:
+                return MockResp(200, {"object": {"sha": "deadbeef" * 5}})
+            if "/contents/" in url:
+                rel = url.split("/contents/", 1)[1].split("?", 1)[0]
+                disk_p = os.path.join(td, rel)
+                if os.path.isfile(disk_p):
+                    raw = open(disk_p, "r", encoding="utf-8").read()
+                    return MockResp(200, {
+                        "sha": "sha-" + rel,
+                        "encoding": "base64",
+                        "content": base64.b64encode(raw.encode("utf-8")).decode("utf-8")
+                    })
+            return MockResp(404, {"message": "Not Found"})
+
+        pr_commits = {}
+
+        def fake_post(url, headers=None, json=None, timeout=10):
+            if url.endswith("/git/refs"):
+                return MockResp(201, {"ref": json["ref"]})
+            if url.endswith("/pulls"):
+                return MockResp(201, {"number": 300, "html_url": "https://github.com/octocat/monster/pull/300"})
+            return MockResp(400)
+
+        def fake_put(url, headers=None, json=None, timeout=10):
+            rel = url.split("/contents/", 1)[1]
+            pr_commits[rel] = base64.b64decode(json["content"]).decode("utf-8")
+            return MockResp(200, {"commit": {"sha": "mergedsha"}})
+
+        monkeypatch.setattr(requests, "get", fake_get)
+        monkeypatch.setattr(requests, "post", fake_post)
+        monkeypatch.setattr(requests, "put", fake_put)
+
+        pr_res = GitHubService.open_batch_remediation_pr(
+            repo_target="octocat/monster",
+            findings=before.findings,
+            github_token="ghp_test_token"
+        )
+        assert pr_res.success is True
+        assert pr_res.pr_number == 300
+
+        # Simulate merging PR into main
+        for rel, new_text in pr_commits.items():
+            full_p = os.path.join(td, rel)
+            os.makedirs(os.path.dirname(full_p), exist_ok=True)
+            with open(full_p, "w", encoding="utf-8") as fp:
+                fp.write(new_text)
+
+        # Re-audit merged main branch
+        after = orch.run_scan(ScanRequest(target=td))
+        assert len(after.findings) == 0, f"Surviving findings after merge: {after.findings}"
+        assert after.summary.pipeline_exposure_score == 0.0
+        assert "A+" in after.summary.risk_grade
