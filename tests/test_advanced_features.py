@@ -486,3 +486,137 @@ def test_batch_remediation_github_pr_endpoint(monkeypatch):
     assert res.success is True
     assert res.pr_number == 42
     assert "Consolidated Pull Request" in res.message
+
+
+def test_batch_pr_web_and_db_only_findings_create_pr(monkeypatch):
+    """Verifies batch PR handles web/DB-only scans by hardening vercel.json & generating remediation artifacts."""
+    import base64
+    import json
+    import requests
+    from app.main import _resolve_repo_target_from_scan
+
+    committed_files = {}
+
+    class DummyResp:
+        def __init__(self, status_code, payload=None):
+            self.status_code = status_code
+            self._payload = payload or {}
+
+        def json(self):
+            return self._payload
+
+        def raise_for_status(self):
+            if self.status_code >= 400:
+                raise requests.HTTPError(f"HTTP {self.status_code}")
+
+    vercel_initial = json.dumps({
+        "functions": {"api/index.py": {"maxDuration": 60}},
+        "rewrites": [{"source": "/(.*)", "destination": "/api/index.py"}]
+    })
+
+    def fake_get(url, headers=None, timeout=10):
+        if url.endswith("/repos/octocat/demo"):
+            return DummyResp(200, {"default_branch": "main"})
+        if "/git/ref/heads/main" in url:
+            return DummyResp(200, {"object": {"sha": "abc123def456"}})
+        if "/contents/vercel.json" in url:
+            encoded = base64.b64encode(vercel_initial.encode("utf-8")).decode("utf-8")
+            return DummyResp(200, {"sha": "vercel-sha-1", "encoding": "base64", "content": encoded})
+        return DummyResp(404, {"message": "Not Found"})
+
+    def fake_post(url, headers=None, json=None, timeout=10):
+        if url.endswith("/git/refs"):
+            return DummyResp(201, {"ref": json["ref"]})
+        if url.endswith("/pulls"):
+            return DummyResp(201, {"number": 99, "html_url": "https://github.com/octocat/demo/pull/99"})
+        return DummyResp(400)
+
+    def fake_put(url, headers=None, json=None, timeout=10):
+        path = url.split("/contents/")[-1]
+        committed_files[path] = base64.b64decode(json["content"]).decode("utf-8")
+        return DummyResp(200, {"commit": {"sha": "newsha"}})
+
+    monkeypatch.setattr(requests, "get", fake_get)
+    monkeypatch.setattr(requests, "post", fake_post)
+    monkeypatch.setattr(requests, "put", fake_put)
+
+    web_f1 = Finding(
+        id="w1",
+        category=FindingCategory.WEB_EXPOSURE,
+        severity=SeverityLevel.HIGH,
+        title="Missing Strict-Transport-Security (HSTS) Header",
+        description="Missing HSTS header.",
+        file_path="https://cicd-exposure-manager.vercel.app",
+        remediation_advice="Add Strict-Transport-Security header."
+    )
+    web_f2 = Finding(
+        id="w2",
+        category=FindingCategory.WEB_EXPOSURE,
+        severity=SeverityLevel.MEDIUM,
+        title="Overly Permissive Content-Security-Policy (unsafe-inline/eval)",
+        description="CSP permits unsafe-inline.",
+        file_path="https://cicd-exposure-manager.vercel.app",
+        remediation_advice="Migrate inline handlers when ready."
+    )
+    db_f1 = Finding(
+        id="d1",
+        category=FindingCategory.DB_EXPOSURE,
+        severity=SeverityLevel.HIGH,
+        title="Unenforced Database Transport Layer Security (TLS)",
+        description="Missing sslmode=require.",
+        file_path="db.example.com:5432",
+        remediation_advice="Append ?sslmode=require to DATABASE_URL."
+    )
+
+    res = GitHubService.open_batch_remediation_pr(
+        repo_target="octocat/demo",
+        findings=[web_f1, web_f2, db_f1],
+        github_token="ghp_test_token"
+    )
+    assert res.success is True
+    assert res.pr_number == 99
+    assert "vercel.json" in committed_files
+    parsed_vercel = json.loads(committed_files["vercel.json"])
+    assert parsed_vercel["functions"]["api/index.py"]["maxDuration"] == 60
+    header_keys = {h["key"] for h in parsed_vercel["headers"][0]["headers"]}
+    assert "Strict-Transport-Security" in header_keys
+
+    # Also test when vercel.json does not exist in target repo: should fall back to .shieldci artifacts
+    committed_files.clear()
+    def fake_get_no_vercel(url, headers=None, timeout=10):
+        if "/contents/vercel.json" in url:
+            return DummyResp(404, {"message": "Not Found"})
+        return fake_get(url, headers=headers, timeout=timeout)
+
+    monkeypatch.setattr(requests, "get", fake_get_no_vercel)
+    res2 = GitHubService.open_batch_remediation_pr(
+        repo_target="octocat/demo",
+        findings=[web_f2, db_f1],
+        github_token="ghp_test_token"
+    )
+    assert res2.success is True
+    assert ".shieldci/REMEDIATION_PLAN.md" in committed_files
+    assert "Overly Permissive Content-Security-Policy" in committed_files[".shieldci/REMEDIATION_PLAN.md"]
+
+    # Ensure website URL in scan.repo_url never overrides bare repo name
+    web_scan = ScanResult(
+        scan_id="scan-web-resolve",
+        target_path="https://cicd-exposure-manager.vercel.app",
+        repo_name="cicd-exposure-manager.vercel.app",
+        repo_url="https://cicd-exposure-manager.vercel.app",
+        summary=ScanSummary(
+            total_findings=1,
+            critical_count=0,
+            high_count=0,
+            medium_count=1,
+            low_count=0,
+            info_count=0,
+            pipeline_exposure_score=4.0,
+            risk_grade="A",
+            policy_passed=True,
+            scan_duration_seconds=0.5,
+            scanned_files_count=1
+        ),
+        findings=[web_f2]
+    )
+    assert _resolve_repo_target_from_scan("cicd-exposure-manager", web_scan) == "cicd-exposure-manager"

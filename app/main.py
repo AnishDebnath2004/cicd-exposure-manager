@@ -750,25 +750,28 @@ async def generate_ai_remediation(req: AIRemediationRequest):
     )
 
 
+def _resolve_repo_target_from_scan(requested_repo: Optional[str], scan: Optional[ScanResult]) -> Optional[str]:
+    """Prefers explicit GitHub repo targets and falls back to valid GitHub targets from the scan record."""
+    repo_target = requested_repo.strip() if requested_repo else None
+    if scan:
+        needs_owner_or_url = not repo_target or ("/" not in repo_target and not repo_target.startswith("http"))
+        if needs_owner_or_url:
+            for candidate in (scan.repo_url, scan.target_path):
+                if candidate and GitHubService.parse_repo_owner_name(candidate):
+                    return candidate
+            if not repo_target and scan.repo_name:
+                return scan.repo_name
+    return repo_target
+
+
 @app.post("/api/remediation/github-pr", response_model=GitHubPROpenResponse)
 async def create_remediation_github_pr(req: GitHubPROpenRequest):
     """
     Creates a new branch on GitHub, commits the remediated file content,
     and opens a complete Pull Request with security advisories.
     """
-    repo_target = req.repo_url
-    if req.scan_id:
-        scan = storage.get_scan(req.scan_id)
-        if scan:
-            # If repo_target is missing or just a bare name like 'cv-analyser',
-            # prefer the full repo_url or target_path from the scan record
-            if not repo_target or ("/" not in repo_target.strip() and not repo_target.strip().startswith("http")):
-                if scan.repo_url and ("/" in scan.repo_url or "github.com" in scan.repo_url):
-                    repo_target = scan.repo_url
-                elif scan.target_path and ("/" in scan.target_path or "github.com" in scan.target_path):
-                    repo_target = scan.target_path
-                elif not repo_target:
-                    repo_target = scan.repo_name
+    scan = storage.get_scan(req.scan_id) if req.scan_id else None
+    repo_target = _resolve_repo_target_from_scan(req.repo_url, scan)
 
     if not repo_target:
         raise HTTPException(
@@ -806,14 +809,7 @@ async def create_batch_remediation_github_pr(req: GitHubBatchPROpenRequest):
     if not scan:
         raise HTTPException(status_code=404, detail=f"Scan record '{req.scan_id}' not found.")
 
-    repo_target = req.repo_url
-    if not repo_target or ("/" not in str(repo_target).strip() and not str(repo_target).strip().startswith("http")):
-        if scan.repo_url and ("/" in scan.repo_url or "github.com" in scan.repo_url):
-            repo_target = scan.repo_url
-        elif scan.target_path and ("/" in scan.target_path or "github.com" in scan.target_path):
-            repo_target = scan.target_path
-        elif not repo_target:
-            repo_target = scan.repo_name
+    repo_target = _resolve_repo_target_from_scan(req.repo_url, scan)
 
     if not repo_target:
         raise HTTPException(

@@ -7148,6 +7148,22 @@ shieldci_audit:
     let activeFixFindingId = null;
     let activeFixResponse = null;
 
+    function isGithubRepoHint(val) {
+      if (!val || typeof val !== 'string') return false;
+      const trimmed = val.trim().replace(/\/+$/, '').replace(/\.git$/i, '');
+      if (!trimmed) return false;
+      if (trimmed.includes('github.com')) return true;
+      return /^[a-zA-Z0-9_.\-]+\/[a-zA-Z0-9_.\-]+$/.test(trimmed);
+    }
+
+    function resolveDefaultGithubRepo(scanData) {
+      if (!scanData) return '';
+      if (isGithubRepoHint(scanData.repo_url)) return scanData.repo_url;
+      if (isGithubRepoHint(scanData.target_path)) return scanData.target_path;
+      if (isGithubRepoHint(scanData.repo_name)) return scanData.repo_name;
+      return '';
+    }
+
     async function openAIFixModal(findingId) {
       if (!currentScanData) return;
       activeFixFindingId = findingId;
@@ -7167,16 +7183,7 @@ shieldci_audit:
 
       // Setup Repo and Token fields
       const repoInput = document.getElementById('aiFixPrRepo');
-      let defaultRepo = '';
-      if (currentScanData.repo_url && (currentScanData.repo_url.includes('/') || currentScanData.repo_url.includes('github.com'))) {
-        defaultRepo = currentScanData.repo_url;
-      } else if (currentScanData.target_path && (currentScanData.target_path.includes('/') || currentScanData.target_path.includes('github.com'))) {
-        defaultRepo = currentScanData.target_path;
-      } else if (currentScanData.repo_name && currentScanData.repo_name.includes('/')) {
-        defaultRepo = currentScanData.repo_name;
-      } else {
-        defaultRepo = currentScanData.repo_name || '';
-      }
+      const defaultRepo = resolveDefaultGithubRepo(currentScanData);
       repoInput.value = defaultRepo;
       const savedToken = sessionStorage.getItem('shieldci_github_session');
       if (savedToken) {
@@ -7241,12 +7248,11 @@ shieldci_audit:
       const token = document.getElementById('aiFixPrToken').value.trim();
       const saveToken = document.getElementById('aiFixSaveToken').checked;
 
-      // Auto-fallback to scan's full repository URL if input only has the bare repo name without owner
+      // Auto-fallback to scan's full GitHub repository URL if input only has the bare repo name without owner
       if (repo && !repo.includes('/') && !repo.startsWith('http')) {
-        if (currentScanData?.repo_url && (currentScanData.repo_url.includes('/') || currentScanData.repo_url.includes('github.com'))) {
-          repo = currentScanData.repo_url;
-        } else if (currentScanData?.target_path && (currentScanData.target_path.includes('/') || currentScanData.target_path.includes('github.com'))) {
-          repo = currentScanData.target_path;
+        const resolvedHint = resolveDefaultGithubRepo(currentScanData);
+        if (resolvedHint) {
+          repo = resolvedHint;
         }
       }
 
@@ -7340,16 +7346,9 @@ shieldci_audit:
         showToast("All security exposures are already resolved! Repository and website posture is Hardened (Grade A+, 0.0 PES).", "success");
         return;
       }
-      let defaultRepo = '';
-      if (currentScanData.repo_url && (currentScanData.repo_url.includes('/') || currentScanData.repo_url.includes('github.com'))) {
-        defaultRepo = currentScanData.repo_url;
-      } else if (currentScanData.target_path && (currentScanData.target_path.includes('/') || currentScanData.target_path.includes('github.com'))) {
-        defaultRepo = currentScanData.target_path;
-      } else {
-        defaultRepo = currentScanData.repo_name || '';
-      }
+      const defaultRepo = resolveDefaultGithubRepo(currentScanData);
       document.getElementById('batchFixPrRepo').value = defaultRepo;
-      document.getElementById('batchFixCount').innerText = `${currentScanData.findings.length} findings across repository`;
+      document.getElementById('batchFixCount').innerText = `${currentScanData.findings.length} findings across repository & perimeter`;
       const savedToken = sessionStorage.getItem('shieldci_github_session');
       if (savedToken) {
         document.getElementById('batchFixPrToken').value = savedToken;
