@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
+import hmac
 import os
 import shutil
 import tempfile
@@ -119,6 +121,49 @@ async def require_admin(current_user: UserResponse = Depends(get_current_user)) 
             detail="Access denied. Administrator privileges are required to perform this action."
         )
     return current_user
+
+
+def _resolve_optional_user(current_user: Optional[Any]) -> Optional[UserResponse]:
+    """Normalizes optional dependency argument (handles direct Python test invocations)."""
+    return current_user if isinstance(current_user, UserResponse) else None
+
+
+def _assert_scan_access(scan: ScanResult, current_user: Optional[Any]):
+    """Enforces ownership for user-owned scans while permitting guest scans for guests."""
+    owner_email = (getattr(scan, "user_email", None) or "").strip().lower()
+    if not owner_email:
+        return
+    user = _resolve_optional_user(current_user)
+    if not user:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Authentication required to access this scan.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    caller_email = (user.email or "").strip().lower()
+    is_admin = getattr(user, "role", "developer") == "admin" or caller_email in settings.ALLOWED_ADMIN_EMAILS
+    if not is_admin and caller_email != owner_email:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access denied: You do not have permission to access this scan."
+        )
+
+
+def _assert_schedule_access(schedule_id: str, user: UserResponse) -> ScheduledScan:
+    """Verifies schedule existence and caller ownership (or admin privileges)."""
+    all_scheds = storage.get_schedules()
+    matched = next((s for s in all_scheds if s.id == schedule_id), None)
+    if not matched:
+        raise HTTPException(status_code=404, detail="Schedule not found.")
+    owner_email = (getattr(matched, "user_email", None) or "").strip().lower()
+    caller_email = (user.email or "").strip().lower()
+    is_admin = getattr(user, "role", "developer") == "admin" or caller_email in settings.ALLOWED_ADMIN_EMAILS
+    if not is_admin and owner_email != caller_email:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access denied: You do not have permission to manage this schedule."
+        )
+    return matched
 
 
 def get_client_ip(request: Optional[Request] = None) -> str:
@@ -568,17 +613,28 @@ async def get_overview_stats():
 
 
 @app.get("/api/scans/{scan_id}", response_model=ScanResult)
-async def get_scan_by_id(scan_id: str):
+async def get_scan_by_id(
+    scan_id: str,
+    current_user: Optional[UserResponse] = Depends(get_current_user_optional)
+):
     """Retrieves full details of a specific scan."""
     result = storage.get_scan(scan_id)
     if not result:
         raise HTTPException(status_code=404, detail="Scan result not found.")
+    _assert_scan_access(result, current_user)
     return result
 
 
 @app.delete("/api/scans/{scan_id}")
-async def delete_scan(scan_id: str):
+async def delete_scan(
+    scan_id: str,
+    current_user: Optional[UserResponse] = Depends(get_current_user_optional)
+):
     """Deletes a scan record from history."""
+    existing = storage.get_scan(scan_id)
+    if not existing:
+        raise HTTPException(status_code=404, detail="Scan not found.")
+    _assert_scan_access(existing, current_user)
     deleted = storage.delete_scan(scan_id)
     if not deleted:
         raise HTTPException(status_code=404, detail="Scan not found.")
@@ -586,13 +642,18 @@ async def delete_scan(scan_id: str):
 
 
 @app.get("/api/scans/{scan_id}/export")
-async def export_scan(scan_id: str, format: str = Query("sarif", pattern="^(sarif|json|csv|pdf)$")):
+async def export_scan(
+    scan_id: str,
+    format: str = Query("sarif", pattern="^(sarif|json|csv|pdf)$"),
+    current_user: Optional[UserResponse] = Depends(get_current_user_optional)
+):
     """
     Exports a scan report in SARIF 2.1.0, JSON, CSV, or executive PDF formats.
     """
     scan = storage.get_scan(scan_id)
     if not scan:
         raise HTTPException(status_code=404, detail="Scan result not found.")
+    _assert_scan_access(scan, current_user)
 
     clean_name = "".join(c if c.isalnum() or c in "-_" else "_" for c in scan.repo_name)
 
@@ -624,16 +685,22 @@ async def export_scan(scan_id: str, format: str = Query("sarif", pattern="^(sari
 
 
 @app.get("/api/scans/{scan_id}/pdf")
-async def download_scan_pdf(scan_id: str):
+async def download_scan_pdf(
+    scan_id: str,
+    current_user: Optional[UserResponse] = Depends(get_current_user_optional)
+):
     """
     Directly downloads the executive PDF security audit report.
     """
-    return await export_scan(scan_id=scan_id, format="pdf")
+    return await export_scan(scan_id=scan_id, format="pdf", current_user=current_user)
 
 
 
 @app.get("/api/scans/{scan_id}/patch")
-async def download_scan_patch(scan_id: str):
+async def download_scan_patch(
+    scan_id: str,
+    current_user: Optional[UserResponse] = Depends(get_current_user_optional)
+):
     """
     Downloads the 1-click self-healing git unified patch (.patch) or server configuration.
     Applicable directly with `git apply shieldci-remediation.patch`.
@@ -641,6 +708,7 @@ async def download_scan_patch(scan_id: str):
     scan = storage.get_scan(scan_id)
     if not scan:
         raise HTTPException(status_code=404, detail="Scan result not found.")
+    _assert_scan_access(scan, current_user)
 
     clean_name = "".join(c if c.isalnum() or c in "-_" else "_" for c in scan.repo_name)
     patch_content = scan.unified_patch or (
@@ -656,13 +724,17 @@ async def download_scan_patch(scan_id: str):
 
 
 @app.get("/api/scans/{scan_id}/attack-graph")
-async def get_scan_attack_graph(scan_id: str):
+async def get_scan_attack_graph(
+    scan_id: str,
+    current_user: Optional[UserResponse] = Depends(get_current_user_optional)
+):
     """
     Retrieves the correlated Attack Graph and Toxic Combinations for a scan.
     """
     scan = storage.get_scan(scan_id)
     if not scan:
         raise HTTPException(status_code=404, detail="Scan result not found.")
+    _assert_scan_access(scan, current_user)
 
     if scan.attack_graph:
         return scan.attack_graph
@@ -676,7 +748,10 @@ async def get_scan_attack_graph(scan_id: str):
 
 
 @app.post("/api/remediation/ai-fix", response_model=AIRemediationResponse)
-async def generate_ai_remediation(req: AIRemediationRequest):
+async def generate_ai_remediation(
+    req: AIRemediationRequest,
+    current_user: Optional[UserResponse] = Depends(get_current_user_optional)
+):
     """
     Synthesizes an intelligent, context-aware code fix and unified git diff patch
     for a specific vulnerability finding.
@@ -684,6 +759,7 @@ async def generate_ai_remediation(req: AIRemediationRequest):
     scan = storage.get_scan(req.scan_id)
     if not scan:
         raise HTTPException(status_code=404, detail="Scan result not found.")
+    _assert_scan_access(scan, current_user)
 
     target_finding = next((f for f in scan.findings if f.id == req.finding_id), None)
     if not target_finding:
@@ -765,12 +841,17 @@ def _resolve_repo_target_from_scan(requested_repo: Optional[str], scan: Optional
 
 
 @app.post("/api/remediation/github-pr", response_model=GitHubPROpenResponse)
-async def create_remediation_github_pr(req: GitHubPROpenRequest):
+async def create_remediation_github_pr(
+    req: GitHubPROpenRequest,
+    current_user: Optional[UserResponse] = Depends(get_current_user_optional)
+):
     """
     Creates a new branch on GitHub, commits the remediated file content,
     and opens a complete Pull Request with security advisories.
     """
     scan = storage.get_scan(req.scan_id) if req.scan_id else None
+    if scan:
+        _assert_scan_access(scan, current_user)
     repo_target = _resolve_repo_target_from_scan(req.repo_url, scan)
 
     if not repo_target:
@@ -799,7 +880,10 @@ async def create_remediation_github_pr(req: GitHubPROpenRequest):
 
 
 @app.post("/api/remediation/batch-pr", response_model=GitHubPROpenResponse)
-async def create_batch_remediation_github_pr(req: GitHubBatchPROpenRequest):
+async def create_batch_remediation_github_pr(
+    req: GitHubBatchPROpenRequest,
+    current_user: Optional[UserResponse] = Depends(get_current_user_optional)
+):
     """
     Consolidated 1-Click Remediation:
     Surgically applies fixes for ALL findings across multiple files in a repository,
@@ -808,6 +892,7 @@ async def create_batch_remediation_github_pr(req: GitHubBatchPROpenRequest):
     scan = storage.get_scan(req.scan_id)
     if not scan:
         raise HTTPException(status_code=404, detail=f"Scan record '{req.scan_id}' not found.")
+    _assert_scan_access(scan, current_user)
 
     repo_target = _resolve_repo_target_from_scan(req.repo_url, scan)
 
@@ -831,7 +916,10 @@ async def create_batch_remediation_github_pr(req: GitHubBatchPROpenRequest):
 
 
 @app.post("/api/copilot/chat", response_model=CopilotChatResponse)
-async def copilot_chat_interaction(req: CopilotChatRequest):
+async def copilot_chat_interaction(
+    req: CopilotChatRequest,
+    current_user: Optional[UserResponse] = Depends(get_current_user_optional)
+):
     """
     Interactive Security Copilot: provides conversational insights regarding findings,
     attack graph simulations, blast radius, and remediation strategies.
@@ -839,6 +927,8 @@ async def copilot_chat_interaction(req: CopilotChatRequest):
     scan = None
     if req.scan_id:
         scan = storage.get_scan(req.scan_id)
+        if scan:
+            _assert_scan_access(scan, current_user)
 
     return SecurityCopilot.chat(
         message=req.message,
@@ -920,11 +1010,9 @@ async def trigger_schedule_now(
     if not user:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required. Please sign in.")
 
+    matched = _assert_schedule_access(schedule_id, user)
     if getattr(user, "role", None) == "developer":
-        schedules = storage.get_schedules(user_email=user.email)
-        matched = next((s for s in schedules if s.id == schedule_id), None)
-        if matched:
-            enforce_developer_domain_access(user, matched.target_type)
+        enforce_developer_domain_access(user, matched.target_type)
 
     scheduler.run_scheduled_job(schedule_id)
     return {"status": "triggered", "schedule_id": schedule_id}
@@ -940,6 +1028,7 @@ async def delete_schedule(
     if not user:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required. Please sign in.")
 
+    _assert_schedule_access(schedule_id, user)
     deleted = scheduler.delete_schedule(schedule_id)
     if not deleted:
         raise HTTPException(status_code=404, detail="Schedule not found.")
@@ -1154,7 +1243,7 @@ async def logout():
 
 
 @app.post("/api/database/refresh")
-async def refresh_database():
+async def refresh_database(current_user: UserResponse = Depends(get_current_user)):
     """
     Explicitly re-validates database connectivity and synchronizes runtime posture settings.
     """
@@ -1267,16 +1356,27 @@ async def request_password_reset(req: PasswordResetRequest):
 
     mfa_enabled = bool(user_record.get("mfa_enabled"))
     account_type_label = "Administrator" if user_role == "admin" else "User / Developer"
-    message = (
-        f"Password reset verification code generated for {account_type_label} account ({clean_email}). "
-        f"Verification Code: {reset_code}"
+    expose_demo_code = (
+        os.getenv("SHIELDCI_ALLOW_DEMO_RESET_CODE", "").lower() in ("true", "1", "yes")
+        or (
+            os.getenv("SHIELDCI_ALLOW_DEMO_RESET_CODE", "").lower() not in ("false", "0", "no")
+            and (settings.APP_ENV == "development" or bool(os.getenv("PYTEST_CURRENT_TEST")))
+            and not os.getenv("SMTP_HOST")
+        )
     )
+    if expose_demo_code:
+        message = (
+            f"Password reset verification code generated for {account_type_label} account ({clean_email}). "
+            f"Verification Code: {reset_code}"
+        )
+    else:
+        message = f"If an account exists for {clean_email}, a password reset verification code has been dispatched."
 
     return PasswordResetRequestResponse(
         status="success",
         message=message,
         reset_token=reset_token,
-        reset_code=reset_code,
+        reset_code=reset_code if expose_demo_code else None,
         email=clean_email,
         role=user_role,
         mfa_required=mfa_enabled
@@ -1323,27 +1423,35 @@ async def confirm_password_reset(req: PasswordResetConfirmRequest):
             detail="Invalid verification code. Please check your 6-digit code and try again."
         )
 
-    # If MFA is active on account, verify MFA code if provided or required
+    # If MFA is active on account, MFA verification is mandatory (no omission bypass)
     if getattr(user_record, "mfa_enabled", False):
-        if req.mfa_code:
-            mfa_creds = storage.get_user_mfa_credentials(user_id)
-            if mfa_creds:
-                mfa_valid = False
-                mfa_clean = req.mfa_code.strip()
-                digits_only = mfa_clean.replace(" ", "").replace("-", "")
-                if len(digits_only) == 6 and digits_only.isdigit():
-                    if verify_totp_code(mfa_creds["mfa_secret"], digits_only):
-                        mfa_valid = True
-                if not mfa_valid:
-                    matched, matched_hash = verify_recovery_code(mfa_clean, mfa_creds.get("recovery_codes", []))
-                    if matched and matched_hash:
-                        storage.consume_user_recovery_code(user_id, matched_hash)
-                        mfa_valid = True
-                if not mfa_valid:
-                    raise HTTPException(
-                        status_code=status.HTTP_401_UNAUTHORIZED,
-                        detail="Invalid Multi-Factor Authentication (MFA) code or recovery code."
-                    )
+        if not req.mfa_code or not req.mfa_code.strip():
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Multi-Factor Authentication (MFA) code or recovery code is required to complete password reset."
+            )
+        mfa_creds = storage.get_user_mfa_credentials(user_id)
+        if not mfa_creds:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="MFA credentials could not be verified."
+            )
+        mfa_valid = False
+        mfa_clean = req.mfa_code.strip()
+        digits_only = mfa_clean.replace(" ", "").replace("-", "")
+        if len(digits_only) == 6 and digits_only.isdigit():
+            if verify_totp_code(mfa_creds["mfa_secret"], digits_only):
+                mfa_valid = True
+        if not mfa_valid:
+            matched, matched_hash = verify_recovery_code(mfa_clean, mfa_creds.get("recovery_codes", []))
+            if matched and matched_hash:
+                storage.consume_user_recovery_code(user_id, matched_hash)
+                mfa_valid = True
+        if not mfa_valid:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid Multi-Factor Authentication (MFA) code or recovery code."
+            )
 
     # Hash and persist new password
     pw_hash, salt = hash_password(req.new_password)
@@ -1695,20 +1803,23 @@ async def admin_update_mfa_policy(
 
 
 # ==============================================================
-# Settings Management Endpoints
+# Settings Management Endpoints (Admin Only)
 # ==============================================================
 @app.get("/api/settings", response_model=SettingsSchema)
-async def get_settings():
+async def get_settings(admin_user: UserResponse = Depends(require_admin)):
     """Retrieves active system, scanner, quality gate, and alerting settings."""
     active = storage.get_system_settings()
     return SettingsSchema(**active)
 
 
 @app.put("/api/settings", response_model=SettingsSchema)
-async def update_settings(req: SettingsUpdateRequest):
+async def update_settings(
+    req: SettingsUpdateRequest,
+    admin_user: UserResponse = Depends(require_admin)
+):
     """
     Updates system, scanner, quality gate, and alerting settings.
-    Saves to SQLite and dynamically synchronizes scanner engine parameters.
+    Saves to storage and dynamically synchronizes scanner engine parameters.
     """
     update_data = req.model_dump(exclude_unset=True)
     updated = storage.save_system_settings(update_data)
@@ -1717,7 +1828,7 @@ async def update_settings(req: SettingsUpdateRequest):
 
 
 @app.post("/api/settings/reset", response_model=SettingsSchema)
-async def reset_settings():
+async def reset_settings(admin_user: UserResponse = Depends(require_admin)):
     """Resets all settings back to default factory values."""
     reset_data = storage.reset_system_settings()
     orchestrator.reload_scanner_settings()
@@ -1725,7 +1836,10 @@ async def reset_settings():
 
 
 @app.post("/api/settings/test-webhook", response_model=WebhookTestResponse)
-async def test_webhook(req: WebhookTestRequest):
+async def test_webhook(
+    req: WebhookTestRequest,
+    admin_user: UserResponse = Depends(require_admin)
+):
     """Dispatches a test notification ping to verify webhook connectivity."""
     target_url = (req.webhook_url or getattr(settings, "WEBHOOK_URL", "") or "").strip()
     if not target_url or not target_url.startswith("http"):
@@ -1763,13 +1877,42 @@ async def test_webhook(req: WebhookTestRequest):
 
 # Webhook CI/CD Integration
 @app.post("/api/webhook/github")
-async def github_webhook(payload: dict):
+async def github_webhook(
+    request: Request,
+    x_hub_signature_256: Optional[str] = Header(None, alias="X-Hub-Signature-256")
+):
     """
-    Webhook receiver for GitHub push/PR events to trigger scans automatically at any time.
+    Webhook receiver for GitHub push/PR events to trigger scans automatically.
+    Verifies X-Hub-Signature-256 HMAC when GITHUB_WEBHOOK_SECRET is configured.
     """
+    raw_body = await request.body()
+    webhook_secret = os.getenv("GITHUB_WEBHOOK_SECRET", "").strip()
+
+    if webhook_secret:
+        if not x_hub_signature_256 or not x_hub_signature_256.startswith("sha256="):
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Missing webhook signature header.")
+        expected = "sha256=" + hmac.new(webhook_secret.encode("utf-8"), raw_body, hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(expected, x_hub_signature_256):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Invalid GitHub webhook signature.")
+    elif settings.IS_SERVERLESS or settings.APP_ENV == "production":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="GitHub webhook secret (GITHUB_WEBHOOK_SECRET) is not configured."
+        )
+
+    import json as _json
+    try:
+        payload = _json.loads(raw_body.decode("utf-8")) if raw_body else {}
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid JSON webhook payload.")
+
     repo_url = payload.get("repository", {}).get("clone_url") or payload.get("repository", {}).get("html_url")
     if not repo_url:
         return {"status": "ignored", "reason": "No repository URL found in webhook payload."}
+
+    is_safe, msg = validate_safe_url(str(repo_url))
+    if not is_safe:
+        raise HTTPException(status_code=400, detail=f"SSRF Protection: {msg}")
 
     ref = payload.get("ref", "")
     branch = ref.split("/")[-1] if "/" in ref else None

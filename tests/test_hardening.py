@@ -72,9 +72,11 @@ def test_endpoint_ssrf_enforcement():
     asyncio.set_event_loop(loop)
     try:
         # 1. /api/settings/test-webhook with metadata IP
+        from datetime import timezone
+        admin_stub = UserResponse(id="admin-ssrf", email="debnathanish19@gmail.com", role="admin", created_at=datetime.now(timezone.utc).isoformat())
         req = WebhookTestRequest(webhook_url="http://169.254.169.254/latest/meta-data")
         try:
-            loop.run_until_complete(api_test_webhook(req))
+            loop.run_until_complete(api_test_webhook(req, admin_user=admin_stub))
             assert False, "Should raise HTTPException 400 for cloud metadata webhook"
         except HTTPException as e:
             assert e.status_code == 400
@@ -183,6 +185,147 @@ def test_session_revocation_on_password_change():
             pass
         loop.close()
 
+
+
+def test_api_authorization_and_mfa_reset_enforcement(monkeypatch):
+    """Verifies admin/ownership guards on settings, scans, schedules, webhook HMAC, and MFA password reset."""
+    import hmac
+    import hashlib
+    import json
+    from app.models.schemas import ScanResult, ScanSummary, TargetCategory, SourceType
+    from app.core.security import generate_totp_secret
+
+    async def asgi_call(method: str, path: str, body: bytes = b"", headers: dict = None, query: str = ""):
+        raw_headers = [(b"host", b"testserver")]
+        if body:
+            raw_headers.append((b"content-type", b"application/json"))
+        for k, v in (headers or {}).items():
+            raw_headers.append((k.lower().encode("latin-1"), v.encode("latin-1")))
+        scope = {
+            "type": "http",
+            "asgi": {"version": "3.0"},
+            "http_version": "1.1",
+            "method": method,
+            "scheme": "http",
+            "path": path,
+            "query_string": query.encode("latin-1"),
+            "headers": raw_headers,
+        }
+        sent = False
+        status_code = 500
+        chunks = []
+
+        async def receive():
+            nonlocal sent
+            if not sent:
+                sent = True
+                return {"type": "http.request", "body": body, "more_body": False}
+            return {"type": "http.disconnect"}
+
+        async def send(msg):
+            nonlocal status_code
+            if msg["type"] == "http.response.start":
+                status_code = msg["status"]
+            elif msg["type"] == "http.response.body":
+                chunks.append(msg.get("body", b""))
+
+        await app(scope, receive, send)
+        raw_out = b"".join(chunks).decode("utf-8", errors="ignore")
+        try:
+            parsed = json.loads(raw_out) if raw_out else None
+        except Exception:
+            parsed = raw_out
+        return status_code, parsed
+
+    def call(method, path, body_obj=None, raw_bytes=None, headers=None, query=""):
+        b = raw_bytes if raw_bytes is not None else (json.dumps(body_obj).encode("utf-8") if body_obj is not None else b"")
+        return asyncio.run(asgi_call(method, path, b, headers=headers, query=query))
+
+    # 1. Create two developer users and tokens
+    u1_email = f"owner_{uuid.uuid4().hex[:8]}@shieldci.io"
+    u2_email = f"other_{uuid.uuid4().hex[:8]}@shieldci.io"
+    pw_h, pw_s = hash_password("StrongP@ssword1!")
+    u1 = storage.create_user(email=u1_email, password_hash=pw_h, salt=pw_s, role="developer")
+    u2 = storage.create_user(email=u2_email, password_hash=pw_h, salt=pw_s, role="developer")
+    u1_tok = create_access_token(user_id=u1.id, email=u1.email, token_version=1, role="developer")
+    u2_tok = create_access_token(user_id=u2.id, email=u2.email, token_version=1, role="developer")
+
+    # Save a private scan owned by u1 and a schedule owned by u1
+    priv_scan_id = f"priv-scan-{uuid.uuid4().hex[:8]}"
+    storage.save_scan(ScanResult(
+        scan_id=priv_scan_id,
+        target_path="owner/repo",
+        repo_name="repo",
+        source_type=SourceType.LOCAL,
+        target_type=TargetCategory.REPOSITORY,
+        user_email=u1.email,
+        summary=ScanSummary(
+            total_findings=0, critical_count=0, high_count=0, medium_count=0,
+            low_count=0, info_count=0, pipeline_exposure_score=0.0,
+            risk_grade="A+", policy_passed=True, scan_duration_seconds=0.1, scanned_files_count=1
+        ),
+        findings=[]
+    ))
+    from app.main import scheduler
+    sched = scheduler.create_schedule(target="https://github.com/octocat/Hello-World", target_type=TargetCategory.REPOSITORY, user_email=u1.email)
+
+    try:
+        # Settings routes require Admin (unauthenticated -> 401, developer -> 403)
+        assert call("GET", "/api/settings")[0] == 401
+        assert call("PUT", "/api/settings", body_obj={"default_max_pes": 10}, headers={"Authorization": f"Bearer {u1_tok}"})[0] == 403
+        assert call("POST", "/api/settings/reset", headers={"Authorization": f"Bearer {u1_tok}"})[0] == 403
+
+        # /api/database/refresh requires authentication
+        assert call("POST", "/api/database/refresh")[0] == 401
+
+        # Single-scan endpoints enforce ownership
+        assert call("GET", f"/api/scans/{priv_scan_id}")[0] == 401
+        assert call("GET", f"/api/scans/{priv_scan_id}", headers={"Authorization": f"Bearer {u2_tok}"})[0] == 403
+        assert call("GET", f"/api/scans/{priv_scan_id}/export", query="format=json", headers={"Authorization": f"Bearer {u2_tok}"})[0] == 403
+        assert call("DELETE", f"/api/scans/{priv_scan_id}", headers={"Authorization": f"Bearer {u2_tok}"})[0] == 403
+        assert call("GET", f"/api/scans/{priv_scan_id}", headers={"Authorization": f"Bearer {u1_tok}"})[0] == 200
+
+        # Schedule endpoints enforce ownership
+        assert call("POST", f"/api/schedules/{sched.id}/run", headers={"Authorization": f"Bearer {u2_tok}"})[0] == 403
+        assert call("DELETE", f"/api/schedules/{sched.id}", headers={"Authorization": f"Bearer {u2_tok}"})[0] == 403
+        assert call("DELETE", f"/api/schedules/{sched.id}", headers={"Authorization": f"Bearer {u1_tok}"})[0] == 200
+
+        # MFA-enabled user cannot bypass MFA on forgot-password confirm by omitting mfa_code
+        secret = generate_totp_secret()
+        storage.enable_user_mfa(u1.id, secret, [])
+        st_req, rdata = call("POST", "/api/auth/password/reset-request", body_obj={"email": u1.email, "role": "user"})
+        assert st_req == 200
+        assert rdata["mfa_required"] is True
+        st_bypass, _ = call("POST", "/api/auth/password/reset-confirm", body_obj={
+            "reset_token": rdata["reset_token"],
+            "code": rdata["reset_code"],
+            "new_password": "HijackedPassword999!",
+            "confirm_password": "HijackedPassword999!"
+        })
+        assert st_bypass == 401
+
+        # GitHub webhook verifies HMAC signature when GITHUB_WEBHOOK_SECRET is configured
+        monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", "super-webhook-secret")
+        body_bytes = b'{"ref":"refs/heads/main"}'
+        assert call("POST", "/api/webhook/github", raw_bytes=body_bytes)[0] == 401
+        assert call("POST", "/api/webhook/github", raw_bytes=body_bytes, headers={"X-Hub-Signature-256": "sha256=deadbeef"})[0] == 403
+        good_sig = "sha256=" + hmac.new(b"super-webhook-secret", body_bytes, hashlib.sha256).hexdigest()
+        st_ok, ok_data = call("POST", "/api/webhook/github", raw_bytes=body_bytes, headers={"X-Hub-Signature-256": good_sig})
+        assert st_ok == 200
+        assert ok_data["status"] == "ignored"
+    finally:
+        storage.delete_scan(priv_scan_id)
+        try:
+            with storage.adapter._get_connection() as conn:
+                if storage.engine_type == "postgresql":
+                    with storage.adapter._get_cursor(conn) as cur:
+                        cur.execute("DELETE FROM users WHERE id IN (%s, %s)", (u1.id, u2.id))
+                else:
+                    cur = conn.cursor()
+                    cur.execute("DELETE FROM users WHERE id IN (?, ?)", (u1.id, u2.id))
+                conn.commit()
+        except Exception:
+            pass
 
 
 if __name__ == "__main__":

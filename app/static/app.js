@@ -1294,12 +1294,41 @@ shieldci_audit:
     }
 
     // Exporters
+    async function downloadAuthenticatedFile(url, fallbackName = 'shieldci_report') {
+      try {
+        const res = await fetch(url, { headers: getAuthHeaders() });
+        if (!res.ok) {
+          let errDetail = `Download failed (HTTP ${res.status})`;
+          try {
+            const errJson = await res.json();
+            if (errJson && errJson.detail) errDetail = errJson.detail;
+          } catch (_) {}
+          showToast(errDetail, "error");
+          return;
+        }
+        const blob = await res.blob();
+        const disp = res.headers.get('Content-Disposition') || '';
+        const fnMatch = disp.match(/filename="?([^";\n]+)"?/i);
+        const filename = fnMatch ? fnMatch[1] : fallbackName;
+        const objUrl = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = objUrl;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(objUrl), 1500);
+      } catch (err) {
+        showToast(`Download error: ${err.message}`, "error");
+      }
+    }
+
     function exportCurrentScan(format) {
       if (!currentScanData) {
         showToast("No active scan to export", "error");
         return;
       }
-      window.location.href = `/api/scans/${currentScanData.scan_id}/export?format=${format}`;
+      downloadAuthenticatedFile(`/api/scans/${currentScanData.scan_id}/export?format=${format}`, `shieldci_report.${format}`);
       showToast(`Downloading ${format.toUpperCase()} report...`, "success");
       toggleDropdown('exportMenu');
     }
@@ -2345,7 +2374,7 @@ shieldci_audit:
         showToast("Run or select a scan first to download remediation patch", "error");
         return;
       }
-      window.location.href = `/api/scans/${currentScanData.scan_id}/patch`;
+      downloadAuthenticatedFile(`/api/scans/${currentScanData.scan_id}/patch`, `shieldci_remediation.patch`);
       showToast("Downloading ShieldCI 1-Click Remediation Patch (.patch)...", "success");
     }
 
@@ -2512,13 +2541,18 @@ shieldci_audit:
       if (icon) icon.classList.add('fa-spin');
 
       try {
-        await Promise.allSettled([
+        const tasks = [
           updateDatabaseStatusBadge(),
           loadScanHistory(),
-          loadSchedules(),
-          fetchQuota(),
-          loadSettings()
-        ]);
+          fetchQuota()
+        ];
+        if (currentUser) {
+          tasks.push(loadSchedules());
+        }
+        if (currentUser && currentUser.role === 'admin') {
+          tasks.push(loadSettings());
+        }
+        await Promise.allSettled(tasks);
         renderSettingsAccountView();
 
         if (currentUser && currentUser.role === 'admin') {
@@ -3340,6 +3374,9 @@ shieldci_audit:
         if (data.reset_code) {
           document.getElementById('forgotDispCode').textContent = data.reset_code;
           document.getElementById('forgotCode').value = data.reset_code;
+        } else {
+          document.getElementById('forgotDispCode').textContent = 'Check Email / Server Logs';
+          document.getElementById('forgotCode').value = '';
         }
 
         // Toggle MFA wrapper if required
@@ -3729,6 +3766,10 @@ shieldci_audit:
     }
 
     async function loadSettings() {
+      if (!currentUser || currentUser.role !== 'admin') {
+        renderSettingsAccountView();
+        return;
+      }
       try {
         const res = await fetch('/api/settings', { headers: getAuthHeaders() });
         if (!res.ok) throw new Error("Failed to load settings");
@@ -5035,7 +5076,7 @@ shieldci_audit:
         showToast("Run a scan first to export results.", "error");
         return;
       }
-      window.location.href = `/api/scans/${currentUserScanData.scan_id}/export?format=${format}`;
+      downloadAuthenticatedFile(`/api/scans/${currentUserScanData.scan_id}/export?format=${format}`, `shieldci_report.${format}`);
       showToast(`Downloading report in ${format.toUpperCase()} format...`, "success");
     }
 
@@ -6335,7 +6376,7 @@ const SC_HANDLERS = {
 const SC_ACTIONS = {
   openAIFixModal: (id) => openAIFixModal(id),
   copyPatch: (patch) => copyPatch(patch),
-  goHref: (url) => { window.location.href = url; },
+  goHref: (url) => { downloadAuthenticatedFile(url, 'shieldci_report.pdf'); },
   loadAndDisplayScan: (id) => loadAndDisplayScan(id),
   deleteScanRecord: (id) => deleteScanRecord(id),
   triggerScheduleNow: (id) => triggerScheduleNow(id),

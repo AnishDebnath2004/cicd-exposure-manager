@@ -33,12 +33,14 @@ from app.main import (
 
 def test_get_and_update_settings():
     print("Testing GET /api/settings and PUT /api/settings...")
-    
+    from datetime import datetime, timezone
+    admin_stub = UserResponse(id="admin-test", email="debnathanish19@gmail.com", role="admin", created_at=datetime.now(timezone.utc).isoformat())
+
     # 1. Fetch initial settings
     loop = asyncio.new_event_loop()
     asyncio.set_event_loop(loop)
     try:
-        initial = loop.run_until_complete(get_settings())
+        initial = loop.run_until_complete(get_settings(admin_user=admin_stub))
         assert initial is not None
         assert initial.default_fail_severity in (SeverityLevel.HIGH, "HIGH")
 
@@ -54,7 +56,7 @@ def test_get_and_update_settings():
             webhook_enabled=True,
             notify_on_gate_failure_only=False
         )
-        updated = loop.run_until_complete(update_settings(update_req))
+        updated = loop.run_until_complete(update_settings(update_req, admin_user=admin_stub))
         assert updated.default_fail_severity == SeverityLevel.CRITICAL
         assert updated.default_max_pes == 75.5
         assert updated.auto_fail_on_toxic_combos is False
@@ -74,7 +76,7 @@ def test_get_and_update_settings():
         assert settings.WEBHOOK_ENABLED is True
 
         # 4. Reset settings back to defaults
-        reset = loop.run_until_complete(reset_settings())
+        reset = loop.run_until_complete(reset_settings(admin_user=admin_stub))
         assert reset.default_fail_severity in (SeverityLevel.HIGH, "HIGH")
         assert reset.default_max_pes == 60.0
         assert reset.auto_fail_on_toxic_combos is True
@@ -89,13 +91,15 @@ def test_get_and_update_settings():
 
 def test_webhook_endpoint_validation():
     print("Testing POST /api/settings/test-webhook validation...")
+    from datetime import datetime, timezone
+    admin_stub = UserResponse(id="admin-test", email="debnathanish19@gmail.com", role="admin", created_at=datetime.now(timezone.utc).isoformat())
     loop = asyncio.new_event_loop()
     asyncio.set_event_loop(loop)
     try:
         # Test invalid URL triggers HTTP 400
         invalid_req = WebhookTestRequest(webhook_url="ftp://invalid-scheme")
         try:
-            loop.run_until_complete(api_test_webhook(invalid_req))
+            loop.run_until_complete(api_test_webhook(invalid_req, admin_user=admin_stub))
             assert False, "Should have raised HTTPException for non-http url"
         except HTTPException as e:
             assert e.status_code == 400
