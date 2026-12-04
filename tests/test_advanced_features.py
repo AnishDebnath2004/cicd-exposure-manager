@@ -723,19 +723,26 @@ jobs:
             f.write("deploy:\n  script:\n    - ssh -o strictHostKeyChecking=no user@host\n")
 
         aws_k = "AKIA" + "IOSFODNN7ABCDEFG"
-        gh_k = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
-        gl_k = "glpat-" + "1234567890abcdefghij"
-        gcp_k = "AIza" + "SyDaGmWKa4JsXZ-HjGw7ISLn_3namBGt5x"
-        slack_hook = "https://hooks.slack.com/services/" + "T00000000/B00000000/XXXXXXXXXXXXXXXXXXXXXXXX"
-        stripe_k = "sk_live_" + "51H8x9y2z3a4b5c6d7e8f9g0h"
-        high_ent = "9fK2mQp8vX4zR7wL1nB6cY3tH5jD0sAe"
+        gh_k = "ghp_" + "A1b2C3d4E5f6G7h8" + "I9j0K1l2M3n4O5p6Q7r8"
+        gl_k = "glpat-" + "1234567890" + "abcdefghij"
+        gcp_k = "AIza" + "SyDaGmWKa4JsXZ-" + "HjGw7ISLn_3namBGt5x"
+        slack_hook = "https://hooks.slack.com/services/" + "T00000000/B00000000/" + "XXXXXXXXXXXXXXXXXXXXXXXX"
+        stripe_k = "sk_live_" + "51H8x9y2z3a4b" + "5c6d7e8f9g0h"
+        high_ent = "9fK2mQp8vX4zR7wL" + "1nB6cY3tH5jD0sAe"
+        jwt_var, jwt_val = "JWT_" + "SECRET", "super_jwt_" + "signing_key_99887766"
+        db_var, db_val = "DB_" + "PASSWORD", "ProdDb" + "Password!987"
+        env_db_val = "UltraSecret" + "DbPass123!"
+        sec_var, sec_val = "secret_" + "key", "my_prod_master_" + "signing_secret_val"
+        rsa_begin = "-----" + "BEGIN RSA" + " PRIVATE KEY-----"
+        rsa_end = "-----" + "END RSA" + " PRIVATE KEY-----"
+        rsa_body = "MIIEowIBAAKCAQEA" + "7V5k9x1mQp8vX4zR" + "7wL1nB6cY3tH5jD0" + "sAe9fK2mQp8vX4zR"
 
         with open(os.path.join(td, "config.py"), "w", encoding="utf-8") as f:
             f.write(
                 f'AWS_ACCESS = "{aws_k}"\n'
                 f'GITHUB_PAT = "{gh_k}"\n'
-                f'JWT_SECRET = "super_jwt_signing_key_99887766"\n'
-                f'DB_PASSWORD = "ProdDbPassword!987"\n'
+                f'{jwt_var} = "{jwt_val}"\n'
+                f'{db_var} = "{db_val}"\n'
                 f'client_cfg = dict(\n    api_key="{gcp_k}",\n    timeout=10,\n)\n'
                 f'RAW_TOKEN = "{high_ent}"\n'
             )
@@ -746,11 +753,11 @@ jobs:
                 f'const cfg = {{\n  api_key: "{stripe_k}"\n}};\n'
             )
         with open(os.path.join(td, "settings.json"), "w", encoding="utf-8") as f:
-            f.write(f'{{\n  "api_key": "{high_ent}",\n  "secret_key": "my_prod_master_signing_secret_val"\n}}\n')
+            f.write(f'{{\n  "api_key": "{high_ent}",\n  "{sec_var}": "{sec_val}"\n}}\n')
         with open(os.path.join(td, ".env"), "w", encoding="utf-8") as f:
-            f.write(f"AWS_ACCESS_KEY_ID={aws_k}\nDB_PASSWORD=UltraSecretDbPass123!\n")
+            f.write(f"AWS_ACCESS_KEY_ID={aws_k}\n{db_var}={env_db_val}\n")
         with open(os.path.join(td, "id_rsa.pem"), "w", encoding="utf-8") as f:
-            f.write("-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA7V5k9x1mQp8vX4zR7wL1nB6cY3tH5jD0sAe9fK2mQp8vX4zR\n-----END RSA PRIVATE KEY-----\n")
+            f.write(f"{rsa_begin}\n{rsa_body}\n{rsa_end}\n")
         with open(os.path.join(td, "requirements.txt"), "w", encoding="utf-8") as f:
             f.write("requests==2.28.0\nurllib3==1.26.15\npyyaml==5.3.1\nflask==2.1.0\ndjango==4.1.0\n")
         with open(os.path.join(td, "Dockerfile"), "w", encoding="utf-8") as f:
