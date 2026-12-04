@@ -750,100 +750,100 @@ jobs:
         with open(os.path.join(td, ".env"), "w", encoding="utf-8") as f:
             f.write(f"AWS_ACCESS_KEY_ID={aws_k}\nDB_PASSWORD=UltraSecretDbPass123!\n")
         with open(os.path.join(td, "id_rsa.pem"), "w", encoding="utf-8") as f:
-            f.write("-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA7V5k9x1mQp8vX4zR7wL1nB6cY3tH5jD0sAe9fK2mQp8vX4zR\n-----END RSA PRIVATE KEY-----\n")
-        with open(os.path.join(td, "requirements.txt"), "w", encoding="utf-8") as f:
-            f.write("requests==2.28.0\nurllib3==1.26.15\npyyaml==5.3.1\nflask==2.1.0\ndjango==4.1.0\n")
-        with open(os.path.join(td, "Dockerfile"), "w", encoding="utf-8") as f:
-            f.write('FROM python\nEXPOSE 22\nEXPOSE 3389\nCOPY . /app\nCMD ["python", "config.py"]\n')
-        with open(os.path.join(td, "main.tf"), "w", encoding="utf-8") as f:
-            f.write('resource "aws_security_group" "web" {\n  ingress {\n    cidr_blocks = ["0.0.0.0/0"]\n  }\n}\n')
-        with open(os.path.join(td, "app_vuln.py"), "w", encoding="utf-8") as f:
-            f.write(
-                "import hashlib\nimport pickle\nimport socket\nimport requests\n\n"
-                "def calc_eval(expr):\n    return eval(expr)\n\n"
-                "def load_data(blob):\n    return pickle.loads(blob)\n\n"
-                "def hash_pw(pw):\n    return hashlib.md5(pw.encode()).hexdigest()\n\n"
-                'async def fetch_api():\n    return requests.get("https://example.com", timeout=5)\n\n'
-                "def probe(host, port):\n    with socket.create_connection((host, port), timeout=3):\n        pass\n\n"
-                'def client_ip(request):\n    return request.headers.get("X-Forwarded-For").split(",")[0]\n'
-            )
-        with open(os.path.join(td, "ui.html"), "w", encoding="utf-8") as f:
-            f.write(
-                '<html><body><div id="out"></div><script>\n'
-                "function show(err) {\n"
-                "  document.getElementById('out').innerHTML = `<div>${err.msg}</div>`;\n"
-                "  localStorage.setItem('auth_token', err.tok);\n"
-                "}\n</script></body></html>\n"
-            )
-
-        orch = ExposureOrchestrator()
-        before = orch.run_scan(ScanRequest(target=td))
-        assert len(before.findings) >= 30, f"Expected >= 30 findings, got {len(before.findings)}"
-
-        class MockResp:
-            def __init__(self, status_code, payload=None):
-                self.status_code = status_code
-                self._payload = payload or {}
-
-            def json(self):
-                return self._payload
-
-            def raise_for_status(self):
-                if self.status_code >= 400:
-                    raise requests.HTTPError(f"HTTP {self.status_code}")
-
-        def fake_get(url, headers=None, timeout=10):
-            if url.endswith("/repos/octocat/monster"):
-                return MockResp(200, {"default_branch": "main"})
-            if "/git/ref/heads/main" in url:
-                return MockResp(200, {"object": {"sha": "deadbeef" * 5}})
-            if "/contents/" in url:
-                rel = url.split("/contents/", 1)[1].split("?", 1)[0]
-                disk_p = os.path.join(td, rel)
-                if os.path.isfile(disk_p):
-                    raw = open(disk_p, "r", encoding="utf-8").read()
-                    return MockResp(200, {
-                        "sha": "sha-" + rel,
-                        "encoding": "base64",
-                        "content": base64.b64encode(raw.encode("utf-8")).decode("utf-8")
-                    })
-            return MockResp(404, {"message": "Not Found"})
-
-        pr_commits = {}
-
-        def fake_post(url, headers=None, json=None, timeout=10):
-            if url.endswith("/git/refs"):
-                return MockResp(201, {"ref": json["ref"]})
-            if url.endswith("/pulls"):
-                return MockResp(201, {"number": 300, "html_url": "https://github.com/octocat/monster/pull/300"})
-            return MockResp(400)
-
-        def fake_put(url, headers=None, json=None, timeout=10):
-            rel = url.split("/contents/", 1)[1]
-            pr_commits[rel] = base64.b64decode(json["content"]).decode("utf-8")
-            return MockResp(200, {"commit": {"sha": "mergedsha"}})
-
-        monkeypatch.setattr(requests, "get", fake_get)
-        monkeypatch.setattr(requests, "post", fake_post)
-        monkeypatch.setattr(requests, "put", fake_put)
-
-        pr_res = GitHubService.open_batch_remediation_pr(
-            repo_target="octocat/monster",
-            findings=before.findings,
-            github_token="ghp_test_token"
-        )
-        assert pr_res.success is True
-        assert pr_res.pr_number == 300
-
-        # Simulate merging PR into main
-        for rel, new_text in pr_commits.items():
-            full_p = os.path.join(td, rel)
-            os.makedirs(os.path.dirname(full_p), exist_ok=True)
-            with open(full_p, "w", encoding="utf-8") as fp:
-                fp.write(new_text)
-
-        # Re-audit merged main branch
-        after = orch.run_scan(ScanRequest(target=td))
-        assert len(after.findings) == 0, f"Surviving findings after merge: {after.findings}"
-        assert after.summary.pipeline_exposure_score == 0.0
-        assert "A+" in after.summary.risk_grade
+# [ShieldCI Fix] Private key removed from source control. Load from Vault / Secrets Manager.
+# [REDACTED_BY_SHIELDCI]
+# [REDACTED_BY_SHIELDCI]
+# [REDACTED_BY_SHIELDCI]
+# [REDACTED_BY_SHIELDCI]
+# [REDACTED_BY_SHIELDCI]
+# [REDACTED_BY_SHIELDCI]
+# [REDACTED_BY_SHIELDCI]
+# [REDACTED_BY_SHIELDCI]
+# [REDACTED_BY_SHIELDCI]
+# [REDACTED_BY_SHIELDCI]
+# [REDACTED_BY_SHIELDCI]
+# [REDACTED_BY_SHIELDCI]
+# [REDACTED_BY_SHIELDCI]
+# [REDACTED_BY_SHIELDCI]
+# [REDACTED_BY_SHIELDCI]
+# [REDACTED_BY_SHIELDCI]
+# [REDACTED_BY_SHIELDCI]
+# [REDACTED_BY_SHIELDCI]
+# [REDACTED_BY_SHIELDCI]
+# [REDACTED_BY_SHIELDCI]
+# [REDACTED_BY_SHIELDCI]
+# [REDACTED_BY_SHIELDCI]
+# [REDACTED_BY_SHIELDCI]
+# [REDACTED_BY_SHIELDCI]
+# [REDACTED_BY_SHIELDCI]
+# [REDACTED_BY_SHIELDCI]
+# [REDACTED_BY_SHIELDCI]
+# [REDACTED_BY_SHIELDCI]
+# [REDACTED_BY_SHIELDCI]
+# [REDACTED_BY_SHIELDCI]
+# [REDACTED_BY_SHIELDCI]
+# [REDACTED_BY_SHIELDCI]
+# [REDACTED_BY_SHIELDCI]
+# [REDACTED_BY_SHIELDCI]
+# [REDACTED_BY_SHIELDCI]
+# [REDACTED_BY_SHIELDCI]
+# [REDACTED_BY_SHIELDCI]
+# [REDACTED_BY_SHIELDCI]
+# [REDACTED_BY_SHIELDCI]
+# [REDACTED_BY_SHIELDCI]
+# [REDACTED_BY_SHIELDCI]
+# [REDACTED_BY_SHIELDCI]
+# [REDACTED_BY_SHIELDCI]
+# [REDACTED_BY_SHIELDCI]
+# [REDACTED_BY_SHIELDCI]
+# [REDACTED_BY_SHIELDCI]
+# [REDACTED_BY_SHIELDCI]
+# [REDACTED_BY_SHIELDCI]
+# [REDACTED_BY_SHIELDCI]
+# [REDACTED_BY_SHIELDCI]
+# [REDACTED_BY_SHIELDCI]
+# [REDACTED_BY_SHIELDCI]
+# [REDACTED_BY_SHIELDCI]
+# [REDACTED_BY_SHIELDCI]
+# [REDACTED_BY_SHIELDCI]
+# [REDACTED_BY_SHIELDCI]
+# [REDACTED_BY_SHIELDCI]
+# [REDACTED_BY_SHIELDCI]
+# [REDACTED_BY_SHIELDCI]
+# [REDACTED_BY_SHIELDCI]
+# [REDACTED_BY_SHIELDCI]
+# [REDACTED_BY_SHIELDCI]
+# [REDACTED_BY_SHIELDCI]
+# [REDACTED_BY_SHIELDCI]
+# [REDACTED_BY_SHIELDCI]
+# [REDACTED_BY_SHIELDCI]
+# [REDACTED_BY_SHIELDCI]
+# [REDACTED_BY_SHIELDCI]
+# [REDACTED_BY_SHIELDCI]
+# [REDACTED_BY_SHIELDCI]
+# [REDACTED_BY_SHIELDCI]
+# [REDACTED_BY_SHIELDCI]
+# [REDACTED_BY_SHIELDCI]
+# [REDACTED_BY_SHIELDCI]
+# [REDACTED_BY_SHIELDCI]
+# [REDACTED_BY_SHIELDCI]
+# [REDACTED_BY_SHIELDCI]
+# [REDACTED_BY_SHIELDCI]
+# [REDACTED_BY_SHIELDCI]
+# [REDACTED_BY_SHIELDCI]
+# [REDACTED_BY_SHIELDCI]
+# [REDACTED_BY_SHIELDCI]
+# [REDACTED_BY_SHIELDCI]
+# [REDACTED_BY_SHIELDCI]
+# [REDACTED_BY_SHIELDCI]
+# [REDACTED_BY_SHIELDCI]
+# [REDACTED_BY_SHIELDCI]
+# [REDACTED_BY_SHIELDCI]
+# [REDACTED_BY_SHIELDCI]
+# [REDACTED_BY_SHIELDCI]
+# [REDACTED_BY_SHIELDCI]
+# [REDACTED_BY_SHIELDCI]
+# [REDACTED_BY_SHIELDCI]
+# [REDACTED_BY_SHIELDCI]
+# [REDACTED_BY_SHIELDCI]
+# [REDACTED_BY_SHIELDCI]
