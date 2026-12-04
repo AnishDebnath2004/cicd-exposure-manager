@@ -490,6 +490,185 @@ def test_critical_flaws_remediated(monkeypatch, tmp_path):
     assert "ShieldCI@Admin2026!" not in app_js
 
 
+def test_high_security_flaws_remediated(monkeypatch):
+    """Regression suite covering all 6 High Security Flaw remediations."""
+    import requests as _requests
+    from starlette.requests import Request as _Request
+    from app.config import settings
+    from app.core.security import safe_http_get, generate_totp_code
+    from app.core.repo_fetcher import RepoFetcher
+    from app.core.orchestrator import ExposureOrchestrator
+    from app.models.schemas import ScanRequest, ScheduleCreateRequest, TargetCategory, AutoDiscoveryResult
+    from app.models.auth_schemas import UserLoginRequest, MfaPolicyUpdateRequest, MfaEnableRequest, MfaVerifyRequest, UserResponse
+    from app.main import (
+        trigger_scan, scan_database, scan_with_triangulation, create_schedule,
+        get_client_ip, login, verify_mfa_challenge, logout,
+        user_setup_mfa, user_enable_mfa, require_admin
+    )
+
+    # 1. Cross-boundary SSRF in /api/scan, /api/scan/database (prod), /triangulate, /schedules, & redirect bypass
+    try:
+        asyncio.run(trigger_scan(ScanRequest(target="https://169.254.169.254/repo.git", target_type=TargetCategory.REPOSITORY)))
+        assert False
+    except HTTPException as he:
+        assert he.status_code == 400 and "SSRF" in he.detail
+
+    try:
+        asyncio.run(trigger_scan(ScanRequest(target="postgresql://u:p@169.254.169.254:5432/db", target_type=TargetCategory.DATABASE)))
+        assert False
+    except HTTPException as he:
+        assert he.status_code == 400 and "SSRF" in he.detail
+
+    try:
+        asyncio.run(scan_with_triangulation(ScanRequest(target="https://169.254.169.254/org/repo")))
+        assert False
+    except HTTPException as he:
+        assert he.status_code == 400
+
+    sched_user = UserResponse(id="sched-u", email="sched@shieldci.io", role="developer", created_at=datetime.utcnow())
+    try:
+        asyncio.run(create_schedule(ScheduleCreateRequest(target="http://169.254.169.254/", target_type=TargetCategory.WEBSITE), current_user=sched_user))
+        assert False
+    except HTTPException as he:
+        assert he.status_code == 400
+
+    # Production DB scan blocks loopback without PYTEST_CURRENT_TEST
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    monkeypatch.setattr(settings, "APP_ENV", "production")
+    monkeypatch.setattr(settings, "IS_SERVERLESS", True)
+    try:
+        asyncio.run(scan_database(target="redis://127.0.0.1:6379"))
+        assert False
+    except HTTPException as he:
+        assert he.status_code == 400 and "SSRF" in he.detail
+
+    # Redirect SSRF bypass blocked by safe_http_get
+    class _RedirectResp:
+        status_code = 302
+        headers = {"Location": "http://169.254.169.254/latest/meta-data"}
+        def close(self):
+            pass
+
+    monkeypatch.setattr(_requests, "get", lambda *a, **kw: _RedirectResp())
+    try:
+        safe_http_get("https://example.com")
+        assert False
+    except ValueError as ve:
+        assert "redirect" in str(ve).lower() or "SSRF" in str(ve)
+
+    # 2. Git CLI argument injection & unsafe transport blocked
+    for bad_branch in ("--upload-pack=touch /tmp/x", "-o", "main..evil", "feat;id"):
+        try:
+            RepoFetcher._validate_git_clone_inputs("https://github.com/octocat/Hello-World.git", branch=bad_branch)
+            assert False, f"Branch '{bad_branch}' should be rejected"
+        except ValueError:
+            pass
+    for bad_git_url in ("-oProxyCommand=id", "ext::sh -c id% ", "file:///etc/passwd"):
+        try:
+            RepoFetcher._validate_git_clone_inputs(bad_git_url)
+            assert False, f"Git URL '{bad_git_url}' should be rejected"
+        except ValueError:
+            pass
+
+    # 3. Authenticated website & database scans preserve user_email via orchestrator.run_scan
+    orch = ExposureOrchestrator()
+    monkeypatch.setattr(orch.web_scanner, "scan", lambda u: ([], {"url": u, "status_code": 200}))
+    monkeypatch.setattr(orch.auto_discovery_engine, "discover_from_url", lambda u: AutoDiscoveryResult(
+        discovered_db_targets=[], discovered_services=[], discovered_repo_url=None,
+        discovered_web_targets=[u], source_files=[]
+    ))
+    monkeypatch.setattr(orch.database_scanner, "scan", lambda d, e=None: ([], {"engine": "postgres", "host": "db.example.com", "port": 5432}))
+
+    web_res = orch.run_scan(ScanRequest(target="https://example.com", target_type=TargetCategory.WEBSITE, user_email="owner_web@shieldci.io"))
+    assert web_res.user_email == "owner_web@shieldci.io"
+    assert storage.get_scan(web_res.scan_id).user_email == "owner_web@shieldci.io"
+    db_res = orch.run_scan(ScanRequest(target="postgresql://user:pass@db.example.com:5432/app", target_type=TargetCategory.DATABASE, user_email="owner_db@shieldci.io"))
+    assert db_res.user_email == "owner_db@shieldci.io"
+    assert storage.get_scan(db_res.scan_id).user_email == "owner_db@shieldci.io"
+    storage.delete_scan(web_res.scan_id)
+    storage.delete_scan(db_res.scan_id)
+
+    # 4. Spoofable CF-Connecting-IP ignored on Vercel / non-CF deployments
+    monkeypatch.setenv("VERCEL", "1")
+    scope_cf = {
+        "type": "http", "method": "GET", "path": "/",
+        "headers": [(b"cf-connecting-ip", b"9.9.9.9"), (b"x-vercel-forwarded-for", b"198.51.100.42")],
+        "query_string": b"", "scheme": "https", "client": ("10.0.0.2", 12345),
+    }
+    assert get_client_ip(_Request(scope_cf)) == "198.51.100.42"
+
+    # 5 & 6. Global MFA policy enforcement, self-service MFA, login/MFA rate limits, and stateful logout
+    u_email = f"high_sec_{uuid.uuid4().hex[:8]}@shieldci.io"
+    u_pw = "HighSecPass#2026!"
+    u_h, u_s = hash_password(u_pw)
+    u = storage.create_user(email=u_email, password_hash=u_h, salt=u_s, role="developer")
+    try:
+        # 5 wrong logins trigger 429 lockout
+        for attempt in range(5):
+            try:
+                asyncio.run(login(UserLoginRequest(email=u_email, password="WrongPassword!1"), http_req=_Request(scope_cf)))
+                assert False
+            except HTTPException as he:
+                if attempt < 4:
+                    assert he.status_code == 401
+                else:
+                    assert he.status_code == 429
+        try:
+            asyncio.run(login(UserLoginRequest(email=u_email, password=u_pw), http_req=_Request(scope_cf)))
+            assert False, "Locked-out client should get 429 even with correct password until cleared"
+        except HTTPException as he:
+            assert he.status_code == 429
+
+        storage.clear_auth_failures(f"login:198.51.100.42:{u_email}")
+
+        # Enable enforce_all_users_mfa -> un-enrolled developer gets blocked from scans until self-enrolled
+        storage.save_system_settings({"enforce_all_users_mfa": True})
+        login_mandated = asyncio.run(login(UserLoginRequest(email=u_email, password=u_pw), http_req=_Request(scope_cf)))
+        assert login_mandated.mfa_enrollment_required is True
+        assert login_mandated.access_token is not None
+
+        try:
+            asyncio.run(trigger_scan(ScanRequest(target="./sample_vulnerable_repo", target_type=TargetCategory.REPOSITORY), current_user=login_mandated.user))
+            assert False, "Un-enrolled user must be blocked when enforce_all_users_mfa=True"
+        except HTTPException as he:
+            assert he.status_code == 403 and "MFA" in he.detail
+
+        # Self-service MFA enrollment unlocks protected scans
+        setup_res = asyncio.run(user_setup_mfa(current_user=login_mandated.user))
+        code_ok = generate_totp_code(setup_res.secret)
+        asyncio.run(user_enable_mfa(MfaEnableRequest(secret=setup_res.secret, code=code_ok, recovery_codes=setup_res.recovery_codes), current_user=login_mandated.user))
+
+        # MFA verify single-use & 5-attempt lockout
+        mfa_login = asyncio.run(login(UserLoginRequest(email=u_email, password=u_pw), http_req=_Request(scope_cf)))
+        assert mfa_login.mfa_required is True and mfa_login.mfa_token
+        for idx in range(5):
+            try:
+                asyncio.run(verify_mfa_challenge(MfaVerifyRequest(mfa_token=mfa_login.mfa_token, code="000000" if code_ok != "000000" else "111111")))
+                assert False
+            except HTTPException as he:
+                assert he.status_code in (401, 429)
+
+        # Fresh MFA challenge succeeds once, cannot be replayed, and logout revokes JWT server-side
+        mfa_login2 = asyncio.run(login(UserLoginRequest(email=u_email, password=u_pw), http_req=_Request(scope_cf)))
+        fresh_tok = generate_totp_code(setup_res.secret)
+        verified = asyncio.run(verify_mfa_challenge(MfaVerifyRequest(mfa_token=mfa_login2.mfa_token, code=fresh_tok)))
+        assert verified.access_token
+        try:
+            asyncio.run(verify_mfa_challenge(MfaVerifyRequest(mfa_token=mfa_login2.mfa_token, code=fresh_tok)))
+            assert False, "Consumed MFA challenge token must not replay"
+        except HTTPException as he:
+            assert he.status_code == 429
+
+        assert asyncio.run(get_current_user_optional(f"Bearer {verified.access_token}")) is not None
+        asyncio.run(logout(current_user=verified.user))
+        assert asyncio.run(get_current_user_optional(f"Bearer {verified.access_token}")) is None
+    finally:
+        storage.save_system_settings({"enforce_all_users_mfa": False, "enforce_admin_mfa": False})
+        with storage.adapter._get_connection() as conn:
+            conn.cursor().execute("DELETE FROM users WHERE id = ?", (u.id,))
+            conn.commit()
+
+
 if __name__ == "__main__":
     print("=" * 50)
     print(" ShieldCI Production Security Hardening Test Suite ")

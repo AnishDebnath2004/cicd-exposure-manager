@@ -11,10 +11,12 @@ import tempfile
 import subprocess
 import zipfile
 import time
+import urllib.parse
 import requests
 from contextlib import contextmanager
 from typing import Generator, Tuple, Optional
 from app.config import settings
+from app.core.security import validate_safe_url, validate_safe_host, safe_http_get
 from app.models.schemas import SourceType
 
 
@@ -118,6 +120,50 @@ class RepoFetcher:
         return parts[-1] if parts else "Repository"
 
     @classmethod
+    def _validate_git_clone_inputs(cls, git_url: str, branch: Optional[str] = None) -> Tuple[str, Optional[str]]:
+        """Validates Git URL and optional branch name against CLI argument injection and SSRF."""
+        raw = (git_url or "").strip()
+        if not raw or raw.startswith("-"):
+            raise ValueError("Invalid Git repository URL.")
+        lower = raw.lower()
+        if lower.startswith(("ext::", "fd::", "file://")) or "::" in raw.split("/")[0]:
+            raise ValueError("Unsafe Git transport protocol is disabled.")
+
+        norm_url = cls.normalize_git_url(raw)
+        if norm_url.startswith("-"):
+            raise ValueError("Invalid normalized Git repository URL.")
+        norm_lower = norm_url.lower()
+        if norm_lower.startswith(("ext::", "fd::", "file://")):
+            raise ValueError("Unsafe Git transport protocol is disabled.")
+
+        if norm_lower.startswith(("http://", "https://")):
+            is_safe, msg = validate_safe_url(norm_url)
+            if not is_safe:
+                raise ValueError(f"SSRF Protection: {msg}")
+        elif norm_lower.startswith(("ssh://", "git://")):
+            host = urllib.parse.urlparse(norm_url).hostname or ""
+            is_safe, msg = validate_safe_host(host)
+            if not is_safe:
+                raise ValueError(f"SSRF Protection: {msg}")
+        elif norm_lower.startswith("git@") and ":" in norm_url:
+            host = norm_url.split("@", 1)[1].split(":", 1)[0]
+            is_safe, msg = validate_safe_host(host)
+            if not is_safe:
+                raise ValueError(f"SSRF Protection: {msg}")
+
+        clean_branch: Optional[str] = None
+        if branch is not None and str(branch).strip():
+            clean_branch = str(branch).strip()
+            if (
+                clean_branch.startswith("-")
+                or ".." in clean_branch
+                or not re.match(r"^[A-Za-z0-9._/\-]+$", clean_branch)
+            ):
+                raise ValueError(f"Invalid Git branch name: {clean_branch}")
+
+        return norm_url, clean_branch
+
+    @classmethod
     def download_repo_archive(cls, git_url: str, branch: Optional[str] = None, dest_dir: Optional[str] = None) -> str:
         """
         Downloads a remote git repository archive directly via HTTPS and extracts it.
@@ -126,6 +172,8 @@ class RepoFetcher:
         if not dest_dir:
             dest_dir = tempfile.mkdtemp(prefix="shieldci_git_", dir=settings.TEMP_SCAN_DIR)
 
+        _, clean_branch = cls._validate_git_clone_inputs(git_url, branch=branch)
+        branch = clean_branch
         cleaned = git_url.strip()
         cls.raise_if_profile_url(cleaned)
         if cleaned.endswith(".git"):
@@ -188,19 +236,25 @@ class RepoFetcher:
         last_error = ""
 
         try:
+            max_download_bytes = max(100, int(getattr(settings, "MAX_UPLOAD_SIZE_MB", 50))) * 1024 * 1024
             for url in download_urls:
                 try:
-                    resp = requests.get(
+                    resp = safe_http_get(
                         url,
                         headers=headers,
                         stream=True,
                         timeout=settings.GIT_TIMEOUT_SECONDS,
-                        allow_redirects=True
+                        max_redirects=5,
+                        verify=True
                     )
                     if resp.status_code == 200:
+                        downloaded = 0
                         with open(temp_zip_file, "wb") as f:
                             for chunk in resp.iter_content(chunk_size=128 * 1024):
                                 if chunk:
+                                    downloaded += len(chunk)
+                                    if downloaded > max_download_bytes:
+                                        raise ValueError(f"Remote repository archive exceeds maximum download size ({max_download_bytes // (1024 * 1024)}MB).")
                                     f.write(chunk)
                         if zipfile.is_zipfile(temp_zip_file):
                             download_success = True
@@ -236,18 +290,23 @@ class RepoFetcher:
         Automatically falls back to HTTPS archive download if git CLI is absent (e.g. on Vercel).
         """
         cls.raise_if_profile_url(git_url)
+        norm_url, clean_branch = cls._validate_git_clone_inputs(git_url, branch=branch)
         # If git CLI is not installed on the host, seamlessly download via HTTPS
         if not shutil.which("git"):
-            return cls.download_repo_archive(git_url, branch=branch, dest_dir=dest_dir)
+            return cls.download_repo_archive(git_url, branch=clean_branch, dest_dir=dest_dir)
 
         if not dest_dir:
             dest_dir = tempfile.mkdtemp(prefix="shieldci_git_", dir=settings.TEMP_SCAN_DIR)
 
-        norm_url = cls.normalize_git_url(git_url)
-        cmd = ["git", "clone", "--depth", "1", "--single-branch"]
-        if branch:
-            cmd.extend(["--branch", branch])
-        cmd.extend([norm_url, dest_dir])
+        cmd = [
+            "git",
+            "-c", "protocol.ext.allow=never",
+            "-c", "protocol.file.allow=never",
+            "clone", "--depth", "1", "--single-branch"
+        ]
+        if clean_branch:
+            cmd.extend(["--branch", clean_branch])
+        cmd.extend(["--", norm_url, dest_dir])
 
         try:
             result = subprocess.run(
@@ -259,8 +318,14 @@ class RepoFetcher:
             )
             if result.returncode != 0:
                 # If branch failed, try cloning default branch without --branch
-                if branch:
-                    fallback_cmd = ["git", "clone", "--depth", "1", "--single-branch", norm_url, dest_dir]
+                if clean_branch:
+                    fallback_cmd = [
+                        "git",
+                        "-c", "protocol.ext.allow=never",
+                        "-c", "protocol.file.allow=never",
+                        "clone", "--depth", "1", "--single-branch",
+                        "--", norm_url, dest_dir
+                    ]
                     fb_res = subprocess.run(
                         fallback_cmd,
                         capture_output=True,

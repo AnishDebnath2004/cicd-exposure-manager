@@ -152,14 +152,16 @@ class ExposureOrchestrator:
             return self.run_website_scan(
                 target_url=raw_target,
                 fail_severity=request.fail_on_severity,
-                max_pes=request.max_allowed_pes
+                max_pes=request.max_allowed_pes,
+                user_email=request.user_email
             )
         elif target_type == TargetCategory.DATABASE:
             return self.run_database_scan(
                 target_db=raw_target,
                 explicit_engine=request.db_type,
                 fail_severity=request.fail_on_severity,
-                max_pes=request.max_allowed_pes
+                max_pes=request.max_allowed_pes,
+                user_email=request.user_email
             )
         else:
             return self.run_repository_scan(
@@ -211,9 +213,16 @@ class ExposureOrchestrator:
             # Auto-Discovery Triangulation: extract web & DB footprints from repo code
             auto_disc = self.auto_discovery_engine.discover(target_dir)
 
-            # Auto-audit discovered live production web perimeters (e.g. deployed website on Vercel/Render/Fly)
+            # Auto-audit discovered live production web perimeters (strict hostname suffix + SSRF check)
+            from app.core.security import validate_safe_url
+            allowed_host_suffixes = (".vercel.app", ".onrender.com", ".railway.app", ".fly.dev", ".herokuapp.com", ".pages.dev")
             for web_target in auto_disc.discovered_web_targets:
-                if web_target.startswith("https://") and any(plat in web_target.lower() for plat in (".vercel.app", ".onrender.com", ".railway.app", ".fly.dev", ".herokuapp.com", ".pages.dev")):
+                parsed_web = urllib.parse.urlparse(web_target)
+                host_lower = (parsed_web.hostname or "").lower()
+                if web_target.startswith("https://") and host_lower.endswith(allowed_host_suffixes):
+                    ok_web, _ = validate_safe_url(web_target)
+                    if not ok_web:
+                        continue
                     try:
                         web_findings, _ = self.web_scanner.scan(web_target)
                         all_findings.extend(web_findings)

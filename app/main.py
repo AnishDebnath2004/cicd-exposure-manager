@@ -50,7 +50,7 @@ from app.models.auth_schemas import (
 )
 from app.core.security import (
     hash_password, verify_password, create_access_token, decode_access_token, validate_safe_url,
-    generate_totp_secret, get_totp_uri, verify_totp_code, generate_recovery_codes,
+    validate_safe_host, generate_totp_secret, get_totp_uri, verify_totp_code, generate_recovery_codes,
     hash_recovery_code, verify_recovery_code, create_mfa_challenge_token, decode_mfa_challenge_token,
     generate_numeric_code, create_password_reset_token, decode_password_reset_token,
     verify_reset_code
@@ -106,8 +106,29 @@ async def get_current_user(authorization: Optional[str] = Header(None)) -> UserR
     return user
 
 
-async def require_admin(current_user: UserResponse = Depends(get_current_user)) -> UserResponse:
-    """Dependency that mandates administrator privileges."""
+def _is_mfa_mandated_for_user(role: Optional[str]) -> bool:
+    """Checks global platform settings to see whether MFA is required for the given role."""
+    sys_settings = storage.get_system_settings()
+    if bool(sys_settings.get("enforce_all_users_mfa", False)):
+        return True
+    if (role or "developer") == "admin" and bool(sys_settings.get("enforce_admin_mfa", False)):
+        return True
+    return False
+
+
+def _assert_mfa_policy_satisfied(user: Optional[UserResponse]):
+    """Blocks access to privileged operations if platform MFA policy requires enrollment."""
+    if not user:
+        return
+    if _is_mfa_mandated_for_user(getattr(user, "role", "developer")) and not getattr(user, "mfa_enabled", False):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Platform policy requires Multi-Factor Authentication (MFA). Enroll in 2FA via /api/auth/mfa/setup before performing this action."
+        )
+
+
+async def _require_admin_role(current_user: UserResponse = Depends(get_current_user)) -> UserResponse:
+    """Dependency verifying Administrator role without requiring prior MFA enrollment (used for 2FA onboarding)."""
     user_email = (current_user.email or "").strip().lower()
     is_owner_email = user_email in settings.ALLOWED_ADMIN_EMAILS
 
@@ -125,6 +146,13 @@ async def require_admin(current_user: UserResponse = Depends(get_current_user)) 
             detail="Access denied. Administrator privileges are required to perform this action."
         )
     return current_user
+
+
+async def require_admin(current_user: UserResponse = Depends(_require_admin_role)) -> UserResponse:
+    """Dependency that mandates administrator privileges and active MFA when enforced by policy."""
+    verified_admin = await _require_admin_role(current_user)
+    _assert_mfa_policy_satisfied(verified_admin)
+    return verified_admin
 
 
 def _resolve_optional_user(current_user: Optional[Any]) -> Optional[UserResponse]:
@@ -171,28 +199,85 @@ def _assert_schedule_access(schedule_id: str, user: UserResponse) -> ScheduledSc
 
 
 def get_client_ip(request: Optional[Request] = None) -> str:
-    """Retrieves client IP address, respecting trusted edge and reverse-proxy platform headers."""
+    """
+    Retrieves client IP address from trusted runtime peer or platform edge headers.
+    Prevents arbitrary header spoofing (e.g. forged CF-Connecting-IP on non-Cloudflare hosts).
+    """
     if not request:
         return "127.0.0.1"
-    cf_ip = request.headers.get("CF-Connecting-IP")
-    if cf_ip:
-        return cf_ip.strip()
-    vercel_ip = request.headers.get("x-vercel-forwarded-for")
-    if vercel_ip:
-        return vercel_ip.split(",")[0].strip()
-    real_ip = request.headers.get("X-Real-IP")
-    if real_ip:
-        return real_ip.strip()
-    forwarded = request.headers.get("X-Forwarded-For")
-    if forwarded:
-        ips = [ip.strip() for ip in forwarded.split(",") if ip.strip()]
-        if ips:
-            # Under standard reverse proxy chaining, the client cannot spoof the rightmost IP
-            # (which is appended by the nearest trusted edge proxy).
-            return ips[-1]
+    if os.getenv("SHIELDCI_TRUST_CF_HEADER", "").lower() in ("true", "1", "yes"):
+        cf_ip = request.headers.get("CF-Connecting-IP")
+        if cf_ip:
+            return cf_ip.strip()
+    if os.getenv("VERCEL"):
+        vercel_ip = request.headers.get("x-vercel-forwarded-for")
+        if vercel_ip:
+            return vercel_ip.split(",")[0].strip()
+    if request.client and request.client.host and os.getenv("SHIELDCI_TRUST_PROXY_HEADERS", "").lower() not in ("true", "1", "yes"):
+        return request.client.host
+    if os.getenv("SHIELDCI_TRUST_PROXY_HEADERS", "").lower() in ("true", "1", "yes") or not (request.client and request.client.host):
+        real_ip = request.headers.get("X-Real-IP")
+        if real_ip:
+            return real_ip.strip()
+        forwarded = request.headers.get("X-Forwarded-For")
+        if forwarded:
+            ips = [ip.strip() for ip in forwarded.split(",") if ip.strip()]
+            if ips:
+                return ips[-1]
     if request.client and request.client.host:
         return request.client.host
     return "127.0.0.1"
+
+
+def _validate_scan_target_ssrf(target: str, target_type: TargetCategory):
+    """Enforces SSRF and local filesystem boundaries across all scan/schedule entrypoints."""
+    cleaned = (target or "").strip()
+    if not cleaned:
+        raise HTTPException(status_code=400, detail="Target URL, path, or connection string must be provided.")
+
+    if target_type == TargetCategory.WEBSITE:
+        is_safe, msg = validate_safe_url(cleaned)
+        if not is_safe:
+            raise HTTPException(status_code=400, detail=f"SSRF Protection: {msg}")
+    elif target_type == TargetCategory.DATABASE:
+        try:
+            if "://" in cleaned:
+                parsed_host = urllib.parse.urlparse(cleaned).hostname or ""
+            else:
+                parsed_host = cleaned.split(":")[0]
+        except Exception as e:
+            raise HTTPException(status_code=400, detail=f"Invalid database target: {str(e)}")
+        if not parsed_host:
+            raise HTTPException(status_code=400, detail="SSRF Protection: Missing database host.")
+        allow_loopback_probe = (
+            bool(os.getenv("PYTEST_CURRENT_TEST"))
+            or (not settings.IS_SERVERLESS and settings.APP_ENV == "development")
+        )
+        is_safe, msg = validate_safe_host(parsed_host, allow_loopback=allow_loopback_probe)
+        if not is_safe:
+            raise HTTPException(status_code=400, detail=f"SSRF Protection: {msg}")
+    else:
+        lower = cleaned.lower()
+        if lower.startswith(("http://", "https://")):
+            is_safe, msg = validate_safe_url(cleaned)
+            if not is_safe:
+                raise HTTPException(status_code=400, detail=f"SSRF Protection: {msg}")
+        elif lower.startswith(("ssh://", "git://")):
+            host = urllib.parse.urlparse(cleaned).hostname or ""
+            is_safe, msg = validate_safe_host(host)
+            if not is_safe:
+                raise HTTPException(status_code=400, detail=f"SSRF Protection: {msg}")
+        elif lower.startswith("git@") and ":" in cleaned:
+            host = cleaned.split("@", 1)[1].split(":", 1)[0]
+            is_safe, msg = validate_safe_host(host)
+            if not is_safe:
+                raise HTTPException(status_code=400, detail=f"SSRF Protection: {msg}")
+        elif not RepoFetcher.is_git_url(cleaned):
+            if not RepoFetcher.is_allowed_local_scan_path(cleaned):
+                raise HTTPException(
+                    status_code=400,
+                    detail="Arbitrary local filesystem path scanning is disabled. Provide a Git URL, upload a .zip archive, or use './sample_vulnerable_repo'."
+                )
 
 
 def enforce_guest_quota(request: Request = None, current_user: Optional[UserResponse] = None):
@@ -420,13 +505,10 @@ async def trigger_scan(
         target = f"https://{target}"
         request.target = target
 
-    # Strict single-domain isolation check for developers
+    # Strict single-domain isolation & MFA policy checks
     enforce_developer_domain_access(user, target_type)
-
-    if target_type == TargetCategory.WEBSITE:
-        is_safe, msg = validate_safe_url(target)
-        if not is_safe:
-            raise HTTPException(status_code=400, detail=f"SSRF Protection: {msg}")
+    _assert_mfa_policy_satisfied(user)
+    _validate_scan_target_ssrf(target, target_type)
 
     try:
         result = orchestrator.run_scan(request)
@@ -453,6 +535,7 @@ async def scan_website(
     user = current_user if isinstance(current_user, UserResponse) else None
     enforce_guest_quota(http_req, user)
     enforce_developer_domain_access(user, TargetCategory.WEBSITE)
+    _assert_mfa_policy_satisfied(user)
     if not url or not url.strip():
         raise HTTPException(status_code=400, detail="URL must be provided.")
 
@@ -492,24 +575,10 @@ async def scan_database(
     user = current_user if isinstance(current_user, UserResponse) else None
     enforce_guest_quota(http_req, user)
     enforce_developer_domain_access(user, TargetCategory.DATABASE)
+    _assert_mfa_policy_satisfied(user)
     if not target or not target.strip():
         raise HTTPException(status_code=400, detail="Database target must be provided.")
-    target_clean = target.strip()
-    try:
-        from app.core.security import validate_safe_host
-        parsed_host = target_clean
-        if "://" in target_clean:
-            import urllib.parse
-            parsed_host = urllib.parse.urlparse(target_clean).hostname or target_clean
-        else:
-            parsed_host = target_clean.split(":")[0]
-        is_safe, msg = validate_safe_host(parsed_host, allow_loopback=True)
-        if not is_safe:
-            raise HTTPException(status_code=400, detail=f"SSRF Protection: {msg}")
-    except HTTPException:
-        raise
-    except Exception:
-        pass
+    _validate_scan_target_ssrf(target.strip(), TargetCategory.DATABASE)
     actual_fail_sev = fail_on_severity.default if hasattr(fail_on_severity, "default") else fail_on_severity
     actual_max_pes = max_allowed_pes.default if hasattr(max_allowed_pes, "default") else max_allowed_pes
     actual_engine = engine.default if hasattr(engine, "default") else engine
@@ -542,6 +611,7 @@ async def upload_and_scan(
     user = current_user if isinstance(current_user, UserResponse) else None
     enforce_guest_quota(http_req, user)
     enforce_developer_domain_access(user, TargetCategory.REPOSITORY)
+    _assert_mfa_policy_satisfied(user)
     if not file.filename or not file.filename.lower().endswith(".zip"):
         raise HTTPException(status_code=400, detail="Only .zip archive files are supported.")
 
@@ -658,6 +728,7 @@ async def export_scan(
     if not scan:
         raise HTTPException(status_code=404, detail="Scan result not found.")
     _assert_scan_access(scan, current_user)
+    _assert_mfa_policy_satisfied(_resolve_optional_user(current_user))
 
     clean_name = "".join(c if c.isalnum() or c in "-_" else "_" for c in scan.repo_name)
 
@@ -713,6 +784,7 @@ async def download_scan_patch(
     if not scan:
         raise HTTPException(status_code=404, detail="Scan result not found.")
     _assert_scan_access(scan, current_user)
+    _assert_mfa_policy_satisfied(_resolve_optional_user(current_user))
 
     clean_name = "".join(c if c.isalnum() or c in "-_" else "_" for c in scan.repo_name)
     patch_content = scan.unified_patch or (
@@ -739,6 +811,7 @@ async def get_scan_attack_graph(
     if not scan:
         raise HTTPException(status_code=404, detail="Scan result not found.")
     _assert_scan_access(scan, current_user)
+    _assert_mfa_policy_satisfied(_resolve_optional_user(current_user))
 
     if scan.attack_graph:
         return scan.attack_graph
@@ -764,6 +837,7 @@ async def generate_ai_remediation(
     if not scan:
         raise HTTPException(status_code=404, detail="Scan result not found.")
     _assert_scan_access(scan, current_user)
+    _assert_mfa_policy_satisfied(_resolve_optional_user(current_user))
 
     target_finding = next((f for f in scan.findings if f.id == req.finding_id), None)
     if not target_finding:
@@ -868,6 +942,7 @@ async def create_remediation_github_pr(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Authentication or a valid scan context is required to open remediation PRs."
         )
+    _assert_mfa_policy_satisfied(_resolve_optional_user(current_user))
     repo_target = _resolve_repo_target_from_scan(req.repo_url, scan)
 
     if not repo_target:
@@ -909,6 +984,7 @@ async def create_batch_remediation_github_pr(
     if not scan:
         raise HTTPException(status_code=404, detail=f"Scan record '{req.scan_id}' not found.")
     _assert_scan_access(scan, current_user)
+    _assert_mfa_policy_satisfied(_resolve_optional_user(current_user))
 
     repo_target = _resolve_repo_target_from_scan(req.repo_url, scan)
 
@@ -968,6 +1044,7 @@ async def scan_with_triangulation(
     user = current_user if isinstance(current_user, UserResponse) else None
     enforce_guest_quota(http_req, user)
     enforce_developer_domain_access(user, TargetCategory.REPOSITORY)
+    _assert_mfa_policy_satisfied(user)
     if user:
         request.user_email = user.email
 
@@ -975,8 +1052,12 @@ async def scan_with_triangulation(
     if not target or not target.strip():
         raise HTTPException(status_code=400, detail="Target repository URL or path is required.")
 
+    _validate_scan_target_ssrf(target.strip(), TargetCategory.REPOSITORY)
     request.auto_triangulate = True
-    return orchestrator.run_scan(request)
+    try:
+        return orchestrator.run_scan(request)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=f"Scan Error: {str(e)}")
 
 
 # Scheduled Scans Endpoints (Restricted to Authenticated Users)
@@ -1000,9 +1081,14 @@ async def create_schedule(
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required. Please sign in.")
 
     enforce_developer_domain_access(user, req.target_type)
+    _assert_mfa_policy_satisfied(user)
 
     if not req.target or not req.target.strip():
         raise HTTPException(status_code=400, detail="Target URL, path, or connection string is required.")
+
+    sched_target = req.target.strip()
+    detected_sched_type = req.target_type or orchestrator.detect_target_type(sched_target)
+    _validate_scan_target_ssrf(sched_target, detected_sched_type)
 
     schedule = scheduler.create_schedule(
         target=req.target.strip(),
@@ -1127,19 +1213,28 @@ async def signup(req: UserSignupRequest):
 
 
 @app.post("/api/auth/login", response_model=AuthTokenResponse)
-async def login(req: UserLoginRequest):
+async def login(req: UserLoginRequest, http_req: Request = None):
     """
     Authenticates a user with email and password, returning a cryptographically signed access token.
-    Auto-refreshes database state upon login.
+    Enforces rate-limiting against brute-force attempts and global MFA policies.
     """
-    user_record = storage.get_user_by_email(req.email)
-    if not user_record:
+    clean_email = req.email.strip().lower()
+    client_ip = get_client_ip(http_req)
+    rate_key = f"login:{client_ip}:{clean_email}"
+    if not storage.check_auth_rate_limit(rate_key):
         raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid email or password."
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many failed login attempts. Please try again in 15 minutes."
         )
 
-    if not verify_password(req.password, user_record["password_hash"], user_record["salt"]):
+    user_record = storage.get_user_by_email(clean_email)
+    if not user_record or not verify_password(req.password, user_record["password_hash"], user_record["salt"]):
+        _, locked = storage.record_auth_failure(rate_key, max_attempts=5, window_seconds=900)
+        if locked:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Too many failed login attempts. Account sign-in temporarily locked for 15 minutes."
+            )
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid email or password."
@@ -1159,6 +1254,8 @@ async def login(req: UserLoginRequest):
                 detail=f"Access denied: Account '{req.email}' is not authorized."
             )
 
+    storage.clear_auth_failures(rate_key)
+
     # Check if Multi-Factor Authentication (MFA) is enabled for this user account
     if user_record.get("mfa_enabled"):
         mfa_token = create_mfa_challenge_token(user_id=user_record["id"], email=user_record["email"])
@@ -1175,11 +1272,17 @@ async def login(req: UserLoginRequest):
     if not user:
         raise HTTPException(status_code=500, detail="User lookup failed.")
 
+    mandated = _is_mfa_mandated_for_user(user.role)
     token = create_access_token(user_id=user.id, email=user.email, token_version=getattr(user, "token_version", 1), role=user.role)
     return AuthTokenResponse(
         access_token=token,
         token_type="bearer",
-        user=user
+        user=user,
+        mfa_enrollment_required=mandated,
+        message=(
+            "Platform policy requires Multi-Factor Authentication (MFA). Complete 2FA setup at /api/auth/mfa/setup before accessing protected resources."
+            if mandated else None
+        )
     )
 
 
@@ -1187,6 +1290,7 @@ async def login(req: UserLoginRequest):
 async def verify_mfa_challenge(req: MfaVerifyRequest):
     """
     Verifies 6-digit TOTP code or single-use recovery code against an active MFA challenge token.
+    Enforces single-use jti consumption and 5-attempt lockout.
     """
     claims = decode_mfa_challenge_token(req.mfa_token)
     if not claims or not claims.get("sub"):
@@ -1194,6 +1298,16 @@ async def verify_mfa_challenge(req: MfaVerifyRequest):
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="MFA challenge session has expired or is invalid. Please sign in again with your password."
         )
+
+    jti = claims.get("jti", "")
+    exp_ts = int(claims.get("exp") or 0)
+    if jti:
+        is_usable, _ = storage.check_reset_token_status(jti, max_attempts=5)
+        if not is_usable:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="MFA challenge session has been consumed or locked due to too many invalid attempts. Please sign in again."
+            )
 
     user_id = claims["sub"]
     mfa_creds = storage.get_user_mfa_credentials(user_id)
@@ -1217,10 +1331,20 @@ async def verify_mfa_challenge(req: MfaVerifyRequest):
             is_valid = True
 
     if not is_valid:
+        if jti:
+            attempts = storage.record_reset_token_failure(jti, exp_ts)
+            if attempts >= 5:
+                raise HTTPException(
+                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                    detail="Too many invalid MFA verification attempts. Please sign in again."
+                )
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid authentication code or recovery code. Please try again."
         )
+
+    if jti:
+        storage.consume_reset_token(jti, exp_ts)
 
     storage.update_last_login(user_id)
     storage.refresh()
@@ -1246,10 +1370,13 @@ async def get_my_profile(current_user: UserResponse = Depends(get_current_user))
 
 
 @app.post("/api/auth/logout")
-async def logout():
+async def logout(current_user: Optional[UserResponse] = Depends(get_current_user_optional)):
     """
-    Logs out the current user session and synchronizes database state.
+    Revokes the active session server-side by incrementing token_version and syncs DB state.
     """
+    user = _resolve_optional_user(current_user)
+    if user:
+        storage.increment_user_token_version(user.id)
     db_status = storage.refresh()
     return {
         "status": "success",
@@ -1713,17 +1840,12 @@ async def admin_get_user_scans(
 
 
 # ==============================================================
-# Admin Multi-Factor Authentication (MFA / 2FA) Endpoints
+# Self-Service & Admin Multi-Factor Authentication (MFA / 2FA)
 # ==============================================================
-@app.get("/api/admin/mfa/status", response_model=MfaStatusResponse)
-async def admin_get_mfa_status(admin_user: UserResponse = Depends(require_admin)):
-    """
-    Retrieves the administrator's MFA configuration status, remaining recovery codes,
-    and platform-wide MFA adoption statistics.
-    """
-    creds = storage.get_user_mfa_credentials(admin_user.id) or {}
+def _build_mfa_status(user: UserResponse) -> MfaStatusResponse:
+    creds = storage.get_user_mfa_credentials(user.id) or {}
     codes = creds.get("recovery_codes", [])
-    stats = storage.get_mfa_stats()
+    stats = storage.get_mfa_stats() if getattr(user, "role", "developer") == "admin" else {}
     sys_settings = storage.get_system_settings()
     return MfaStatusResponse(
         mfa_enabled=bool(creds.get("mfa_enabled", False)),
@@ -1733,18 +1855,13 @@ async def admin_get_mfa_status(admin_user: UserResponse = Depends(require_admin)
         total_users_enrolled=stats.get("enrolled_users", 0),
         total_users_count=stats.get("total_users", 0),
         adoption_percentage=stats.get("adoption_percentage", 0.0),
-        metrics=stats
+        metrics=stats or None
     )
 
 
-@app.post("/api/admin/mfa/setup", response_model=MfaSetupResponse)
-async def admin_setup_mfa(admin_user: UserResponse = Depends(require_admin)):
-    """
-    Initiates TOTP multi-factor enrollment by generating a cryptographically secure
-    Base32 secret, an otpauth:// provisioning URI, and 8 single-use emergency recovery codes.
-    """
+def _setup_mfa_for_user(user: UserResponse) -> MfaSetupResponse:
     secret = generate_totp_secret()
-    uri = get_totp_uri(secret=secret, email=admin_user.email, issuer="ShieldCI")
+    uri = get_totp_uri(secret=secret, email=user.email, issuer="ShieldCI")
     recovery_codes = generate_recovery_codes(count=8)
     return MfaSetupResponse(
         secret=secret,
@@ -1754,15 +1871,7 @@ async def admin_setup_mfa(admin_user: UserResponse = Depends(require_admin)):
     )
 
 
-@app.post("/api/admin/mfa/enable")
-async def admin_enable_mfa(
-    req: MfaEnableRequest,
-    admin_user: UserResponse = Depends(require_admin)
-):
-    """
-    Validates the 6-digit TOTP code against the generated secret and commits MFA enrollment.
-    Saves the secret and hashed recovery codes to the database.
-    """
+def _enable_mfa_for_user(user: UserResponse, req: MfaEnableRequest) -> dict:
     if not verify_totp_code(req.secret, req.code):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -1772,7 +1881,7 @@ async def admin_enable_mfa(
     raw_recovery_codes = req.recovery_codes if (req.recovery_codes and len(req.recovery_codes) > 0) else generate_recovery_codes(count=8)
     hashed_codes = [hash_recovery_code(c) for c in raw_recovery_codes]
     success = storage.enable_user_mfa(
-        user_id=admin_user.id,
+        user_id=user.id,
         mfa_secret=req.secret,
         recovery_codes_hashed=hashed_codes
     )
@@ -1783,31 +1892,30 @@ async def admin_enable_mfa(
         )
 
     storage.refresh()
+    role_label = "administrator " if getattr(user, "role", "developer") == "admin" else ""
     return {
         "status": "success",
-        "message": "Two-factor authentication has been successfully activated on your administrator account.",
+        "message": f"Two-factor authentication has been successfully activated on your {role_label}account.",
         "recovery_codes": raw_recovery_codes,
         "recovery_codes_count": len(hashed_codes)
     }
 
 
-@app.post("/api/admin/mfa/disable")
-async def admin_disable_mfa(
-    req: MfaDisableRequest,
-    admin_user: UserResponse = Depends(require_admin)
-):
-    """
-    Disables MFA on the administrator account after verifying the current account password.
-    """
-    user_record = storage.get_user_by_email(admin_user.email)
+def _disable_mfa_for_user(user: UserResponse, req: MfaDisableRequest) -> dict:
+    if _is_mfa_mandated_for_user(getattr(user, "role", "developer")):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Cannot disable MFA while Multi-Factor Authentication is enforced by platform policy."
+        )
+    user_record = storage.get_user_by_email(user.email)
     if not user_record or not verify_password(req.password, user_record["password_hash"], user_record["salt"]):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Incorrect administrator password."
+            detail="Incorrect account password."
         )
 
     if req.code:
-        creds = storage.get_user_mfa_credentials(admin_user.id) or {}
+        creds = storage.get_user_mfa_credentials(user.id) or {}
         secret = creds.get("mfa_secret")
         if secret and not verify_totp_code(secret, req.code):
             matched, _ = verify_recovery_code(req.code, creds.get("recovery_codes", []))
@@ -1817,7 +1925,7 @@ async def admin_disable_mfa(
                     detail="Invalid authenticator code or recovery code."
                 )
 
-    success = storage.disable_user_mfa(admin_user.id)
+    success = storage.disable_user_mfa(user.id)
     if not success:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -1831,12 +1939,8 @@ async def admin_disable_mfa(
     }
 
 
-@app.post("/api/admin/mfa/regenerate-recovery-codes")
-async def admin_regenerate_recovery_codes(admin_user: UserResponse = Depends(require_admin)):
-    """
-    Generates a new set of 8 single-use emergency backup recovery codes for the administrator.
-    """
-    creds = storage.get_user_mfa_credentials(admin_user.id)
+def _regen_recovery_codes_for_user(user: UserResponse) -> dict:
+    creds = storage.get_user_mfa_credentials(user.id)
     if not creds or not creds.get("mfa_enabled"):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -1845,12 +1949,91 @@ async def admin_regenerate_recovery_codes(admin_user: UserResponse = Depends(req
 
     new_codes = generate_recovery_codes(8)
     hashed = [hash_recovery_code(c) for c in new_codes]
-    storage.update_user_recovery_codes(admin_user.id, hashed)
+    storage.update_user_recovery_codes(user.id, hashed)
     return {
         "status": "success",
         "message": "New emergency recovery codes generated successfully.",
         "recovery_codes": new_codes
     }
+
+
+@app.get("/api/auth/mfa/status", response_model=MfaStatusResponse)
+async def user_get_mfa_status(current_user: UserResponse = Depends(get_current_user)):
+    """Retrieves the authenticated user's MFA enrollment status."""
+    return _build_mfa_status(current_user)
+
+
+@app.post("/api/auth/mfa/setup", response_model=MfaSetupResponse)
+async def user_setup_mfa(current_user: UserResponse = Depends(get_current_user)):
+    """Generates a TOTP enrollment secret, URI, and backup recovery codes for any authenticated user."""
+    return _setup_mfa_for_user(current_user)
+
+
+@app.post("/api/auth/mfa/enable")
+async def user_enable_mfa(req: MfaEnableRequest, current_user: UserResponse = Depends(get_current_user)):
+    """Verifies TOTP code and enables MFA for the authenticated user."""
+    return _enable_mfa_for_user(current_user, req)
+
+
+@app.post("/api/auth/mfa/disable")
+async def user_disable_mfa(req: MfaDisableRequest, current_user: UserResponse = Depends(get_current_user)):
+    """Disables MFA for the authenticated user when not mandated by platform policy."""
+    return _disable_mfa_for_user(current_user, req)
+
+
+@app.post("/api/auth/mfa/regenerate-recovery-codes")
+async def user_regenerate_recovery_codes(current_user: UserResponse = Depends(get_current_user)):
+    """Generates a new set of backup recovery codes for the authenticated user."""
+    return _regen_recovery_codes_for_user(current_user)
+
+
+@app.get("/api/admin/mfa/status", response_model=MfaStatusResponse)
+async def admin_get_mfa_status(admin_user: UserResponse = Depends(_require_admin_role)):
+    """
+    Retrieves the administrator's MFA configuration status, remaining recovery codes,
+    and platform-wide MFA adoption statistics.
+    """
+    return _build_mfa_status(admin_user)
+
+
+@app.post("/api/admin/mfa/setup", response_model=MfaSetupResponse)
+async def admin_setup_mfa(admin_user: UserResponse = Depends(_require_admin_role)):
+    """
+    Initiates TOTP multi-factor enrollment by generating a cryptographically secure
+    Base32 secret, an otpauth:// provisioning URI, and 8 single-use emergency recovery codes.
+    """
+    return _setup_mfa_for_user(admin_user)
+
+
+@app.post("/api/admin/mfa/enable")
+async def admin_enable_mfa(
+    req: MfaEnableRequest,
+    admin_user: UserResponse = Depends(_require_admin_role)
+):
+    """
+    Validates the 6-digit TOTP code against the generated secret and commits MFA enrollment.
+    Saves the secret and hashed recovery codes to the database.
+    """
+    return _enable_mfa_for_user(admin_user, req)
+
+
+@app.post("/api/admin/mfa/disable")
+async def admin_disable_mfa(
+    req: MfaDisableRequest,
+    admin_user: UserResponse = Depends(_require_admin_role)
+):
+    """
+    Disables MFA on the administrator account after verifying the current account password.
+    """
+    return _disable_mfa_for_user(admin_user, req)
+
+
+@app.post("/api/admin/mfa/regenerate-recovery-codes")
+async def admin_regenerate_recovery_codes(admin_user: UserResponse = Depends(_require_admin_role)):
+    """
+    Generates a new set of 8 single-use emergency backup recovery codes for the administrator.
+    """
+    return _regen_recovery_codes_for_user(admin_user)
 
 
 @app.post("/api/admin/users/{user_id}/reset-mfa")

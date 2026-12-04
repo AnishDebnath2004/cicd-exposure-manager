@@ -2756,6 +2756,7 @@ shieldci_audit:
     function clearAuthState() {
       localStorage.removeItem(AUTH_TOKEN_KEY);
       localStorage.removeItem(AUTH_USER_KEY);
+      sessionStorage.removeItem('shieldci_github_session');
       currentUser = null;
       updateAuthUI();
       switchNavTab('home');

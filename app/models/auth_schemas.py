@@ -67,6 +67,7 @@ class AuthTokenResponse(BaseModel):
     expires_in_seconds: int = 86400 * 7  # 7 days
     user: Optional[UserResponse] = None
     mfa_required: bool = False
+    mfa_enrollment_required: bool = False
     mfa_token: Optional[str] = None
     message: Optional[str] = None
 

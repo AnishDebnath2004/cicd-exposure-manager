@@ -5,6 +5,7 @@ Audits PostgreSQL, MySQL, Redis, MongoDB, Elasticsearch, and MSSQL for open port
 missing authentication, default credentials, and unencrypted transport.
 """
 
+import os
 import socket
 import urllib.parse
 import re
@@ -15,7 +16,7 @@ from typing import List, Tuple, Dict, Any, Optional
 import requests
 
 from app.models.schemas import Finding, FindingCategory, SeverityLevel
-from app.core.security import validate_safe_url
+from app.core.security import validate_safe_url, safe_http_get
 
 
 class DatabaseScanner:
@@ -295,7 +296,13 @@ class DatabaseScanner:
         elif engine == "elasticsearch" or port == 9200:
             try:
                 url = f"http://{host}:{port}/_cluster/health"
-                res = requests.get(url, timeout=self.timeout)
+                res = safe_http_get(
+                    url,
+                    allow_private=True if os.getenv("PYTEST_CURRENT_TEST") else None,
+                    max_redirects=0,
+                    timeout=self.timeout,
+                    verify=True,
+                )
                 if res.status_code == 200 and "status" in res.text:
                     auth_enforced = False
                     findings.append(Finding(

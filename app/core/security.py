@@ -17,7 +17,8 @@ import time
 import socket
 import struct
 import ipaddress
-from urllib.parse import urlparse
+import sys
+from urllib.parse import urlparse, urljoin
 from typing import Optional, Tuple, Dict, Any, List
 
 # pyrefly: ignore [missing-import]
@@ -51,14 +52,21 @@ def _resolve_secret_key() -> str:
     except Exception:
         pass
 
-    # Dynamic fallback derived from instance path and host context, preventing forged JWTs from public repo secrets
+    # Deterministic fallback WITHOUT container HOSTNAME so serverless instances share signing keys.
+    # Always configure SHIELDCI_SECRET_KEY in production deployments.
+    if os.getenv("VERCEL") or os.getenv("AWS_LAMBDA_FUNCTION_NAME") or os.getenv("APP_ENV", "").lower() == "production":
+        print(
+            "[SHIELDCI SECURITY WARNING] SHIELDCI_SECRET_KEY is not set; using derived project key. "
+            "Configure SHIELDCI_SECRET_KEY in your environment variables.",
+            file=sys.stderr,
+        )
     project_seed = (
         os.getenv("VERCEL_PROJECT_ID")
         or os.getenv("VERCEL_GIT_REPO_ID")
         or os.getenv("RENDER_SERVICE_ID")
         or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     )
-    host_context = f"shieldci_token_secret_{project_seed}_{os.name}_{os.getenv('COMPUTERNAME', os.getenv('HOSTNAME', 'shieldci_host'))}"
+    host_context = f"shieldci_token_secret_{project_seed}_{os.name}"
     return hashlib.sha256(host_context.encode("utf-8")).hexdigest()
 
 
@@ -257,6 +265,53 @@ def validate_safe_host(
     return True, "Target host validated successfully."
 
 
+def safe_http_get(
+    url: str,
+    *,
+    allow_private: Optional[bool] = None,
+    max_redirects: int = 5,
+    verify: bool = True,
+    **kwargs
+):
+    """
+    Executes an HTTP GET request while preventing SSRF redirect bypasses by
+    disabling automatic redirects and validating every redirect hop with validate_safe_url().
+    """
+    import requests
+
+    current_url = url
+    is_safe, msg = validate_safe_url(current_url, allow_private=allow_private)
+    if not is_safe:
+        raise ValueError(f"SSRF Protection: {msg}")
+
+    kwargs.pop("allow_redirects", None)
+    kwargs.pop("verify", None)
+
+    for _ in range(max_redirects + 1):
+        resp = requests.get(current_url, allow_redirects=False, verify=verify, **kwargs)
+        if resp.status_code in (301, 302, 303, 307, 308):
+            location = resp.headers.get("Location")
+            if not location:
+                return resp
+            next_url = urljoin(current_url, location.strip())
+            hop_safe, hop_msg = validate_safe_url(next_url, allow_private=allow_private)
+            if not hop_safe:
+                try:
+                    resp.close()
+                except Exception:
+                    pass
+                raise ValueError(f"SSRF Protection blocked redirect target: {hop_msg}")
+            try:
+                resp.close()
+            except Exception:
+                pass
+            current_url = next_url
+            continue
+        return resp
+
+    raise ValueError(f"Too many HTTP redirects (exceeded {max_redirects}).")
+
+
 # ==============================================================
 # Multi-Factor Authentication (MFA / 2FA - RFC 6238 TOTP)
 # ==============================================================
@@ -363,12 +418,14 @@ def verify_recovery_code(code: str, hashed_codes: List[str]) -> Tuple[bool, Opti
 def create_mfa_challenge_token(user_id: str, email: str, expires_seconds: int = 300) -> str:
     """
     Issues a short-lived cryptographically signed token (5 minutes) for completing 2FA challenge.
+    Includes a unique jti to support single-use verification and attempt throttling.
     """
     now = int(time.time())
     header = {"alg": "HS256", "typ": "MFA"}
     payload = {
         "sub": user_id,
         "email": email,
+        "jti": secrets.token_hex(16),
         "action": "mfa_challenge",
         "iat": now,
         "exp": now + expires_seconds

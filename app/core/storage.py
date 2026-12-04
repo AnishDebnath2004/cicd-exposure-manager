@@ -155,6 +155,14 @@ class SQLiteStorageAdapter:
                     expires_at INTEGER NOT NULL
                 )
             """)
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS auth_rate_limits (
+                    scope_key TEXT PRIMARY KEY,
+                    attempts INTEGER NOT NULL DEFAULT 0,
+                    window_reset_at INTEGER NOT NULL,
+                    locked_until INTEGER NOT NULL DEFAULT 0
+                )
+            """)
 
             # Migration check: ensure target_type and user_email exist
             cursor.execute("PRAGMA table_info(scans)")
@@ -873,6 +881,66 @@ class SQLiteStorageAdapter:
             """, (jti, int(expires_at_ts)))
             conn.commit()
 
+    def increment_user_token_version(self, user_id: str) -> bool:
+        """Increments user token_version to revoke all previously issued JWTs immediately."""
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE users SET token_version = COALESCE(token_version, 1) + 1 WHERE id = ?",
+                (user_id,)
+            )
+            conn.commit()
+            return cursor.rowcount > 0
+
+    def check_auth_rate_limit(self, scope_key: str) -> bool:
+        """Returns True if authentication attempts for scope_key are currently permitted."""
+        now_ts = int(datetime.utcnow().timestamp())
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("DELETE FROM auth_rate_limits WHERE window_reset_at < ? AND locked_until < ?", (now_ts, now_ts))
+            cursor.execute("SELECT locked_until FROM auth_rate_limits WHERE scope_key = ?", (scope_key,))
+            row = cursor.fetchone()
+            conn.commit()
+            if row and int(row["locked_until"]) > now_ts:
+                return False
+            return True
+
+    def record_auth_failure(self, scope_key: str, max_attempts: int = 5, window_seconds: int = 900) -> Tuple[int, bool]:
+        """Records a failed auth attempt and enforces a temporary lockout once max_attempts is reached."""
+        now_ts = int(datetime.utcnow().timestamp())
+        new_reset = now_ts + window_seconds
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT attempts, window_reset_at, locked_until FROM auth_rate_limits WHERE scope_key = ?",
+                (scope_key,)
+            )
+            row = cursor.fetchone()
+            if not row or int(row["window_reset_at"]) < now_ts:
+                attempts = 1
+                locked_until = new_reset if attempts >= max_attempts else 0
+                cursor.execute("""
+                    INSERT OR REPLACE INTO auth_rate_limits (scope_key, attempts, window_reset_at, locked_until)
+                    VALUES (?, ?, ?, ?)
+                """, (scope_key, attempts, new_reset, locked_until))
+            else:
+                attempts = int(row["attempts"]) + 1
+                locked_until = max(int(row["locked_until"]), new_reset) if attempts >= max_attempts else int(row["locked_until"])
+                cursor.execute("""
+                    UPDATE auth_rate_limits
+                    SET attempts = ?, locked_until = ?
+                    WHERE scope_key = ?
+                """, (attempts, locked_until, scope_key))
+            conn.commit()
+            return attempts, (locked_until > now_ts)
+
+    def clear_auth_failures(self, scope_key: str):
+        """Clears rate-limit failure tracking after a successful login."""
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("DELETE FROM auth_rate_limits WHERE scope_key = ?", (scope_key,))
+            conn.commit()
+
 
 # ==============================================================
 # PostgreSQL Storage Adapter (Production, Cloud & Serverless)
@@ -1061,6 +1129,16 @@ class PostgresStorageAdapter:
                         failed_attempts INTEGER NOT NULL DEFAULT 0,
                         consumed INTEGER NOT NULL DEFAULT 0,
                         expires_at BIGINT NOT NULL
+                    );
+                """)
+
+                # 7. Authentication Rate Limiting / Lockouts
+                cursor.execute("""
+                    CREATE TABLE IF NOT EXISTS auth_rate_limits (
+                        scope_key VARCHAR(255) PRIMARY KEY,
+                        attempts INTEGER NOT NULL DEFAULT 0,
+                        window_reset_at BIGINT NOT NULL,
+                        locked_until BIGINT NOT NULL DEFAULT 0
                     );
                 """)
 
@@ -1845,6 +1923,67 @@ class PostgresStorageAdapter:
                 """, (jti, int(expires_at_ts)))
             conn.commit()
 
+    def increment_user_token_version(self, user_id: str) -> bool:
+        with self._get_connection() as conn:
+            with self._get_cursor(conn) as cursor:
+                cursor.execute(
+                    "UPDATE users SET token_version = COALESCE(token_version, 1) + 1 WHERE id = %s",
+                    (user_id,)
+                )
+                rc = cursor.rowcount
+            conn.commit()
+            return rc > 0
+
+    def check_auth_rate_limit(self, scope_key: str) -> bool:
+        now_ts = int(datetime.utcnow().timestamp())
+        with self._get_connection() as conn:
+            with self._get_cursor(conn) as cursor:
+                cursor.execute("DELETE FROM auth_rate_limits WHERE window_reset_at < %s AND locked_until < %s", (now_ts, now_ts))
+                cursor.execute("SELECT locked_until FROM auth_rate_limits WHERE scope_key = %s", (scope_key,))
+                row = cursor.fetchone()
+            conn.commit()
+            if row and int(row["locked_until"]) > now_ts:
+                return False
+            return True
+
+    def record_auth_failure(self, scope_key: str, max_attempts: int = 5, window_seconds: int = 900) -> Tuple[int, bool]:
+        now_ts = int(datetime.utcnow().timestamp())
+        new_reset = now_ts + window_seconds
+        with self._get_connection() as conn:
+            with self._get_cursor(conn) as cursor:
+                cursor.execute(
+                    "SELECT attempts, window_reset_at, locked_until FROM auth_rate_limits WHERE scope_key = %s",
+                    (scope_key,)
+                )
+                row = cursor.fetchone()
+                if not row or int(row["window_reset_at"]) < now_ts:
+                    attempts = 1
+                    locked_until = new_reset if attempts >= max_attempts else 0
+                    cursor.execute("""
+                        INSERT INTO auth_rate_limits (scope_key, attempts, window_reset_at, locked_until)
+                        VALUES (%s, %s, %s, %s)
+                        ON CONFLICT (scope_key) DO UPDATE SET
+                            attempts = EXCLUDED.attempts,
+                            window_reset_at = EXCLUDED.window_reset_at,
+                            locked_until = EXCLUDED.locked_until;
+                    """, (scope_key, attempts, new_reset, locked_until))
+                else:
+                    attempts = int(row["attempts"]) + 1
+                    locked_until = max(int(row["locked_until"]), new_reset) if attempts >= max_attempts else int(row["locked_until"])
+                    cursor.execute("""
+                        UPDATE auth_rate_limits
+                        SET attempts = %s, locked_until = %s
+                        WHERE scope_key = %s
+                    """, (attempts, locked_until, scope_key))
+            conn.commit()
+            return attempts, (locked_until > now_ts)
+
+    def clear_auth_failures(self, scope_key: str):
+        with self._get_connection() as conn:
+            with self._get_cursor(conn) as cursor:
+                cursor.execute("DELETE FROM auth_rate_limits WHERE scope_key = %s", (scope_key,))
+            conn.commit()
+
 
 # ==============================================================
 # Master Storage Engine (Dual-Engine Proxy)
@@ -2124,6 +2263,18 @@ class StorageEngine:
 
     def consume_reset_token(self, jti: str, expires_at_ts: int):
         return self.adapter.consume_reset_token(jti=jti, expires_at_ts=expires_at_ts)
+
+    def increment_user_token_version(self, user_id: str) -> bool:
+        return self.adapter.increment_user_token_version(user_id=user_id)
+
+    def check_auth_rate_limit(self, scope_key: str) -> bool:
+        return self.adapter.check_auth_rate_limit(scope_key=scope_key)
+
+    def record_auth_failure(self, scope_key: str, max_attempts: int = 5, window_seconds: int = 900) -> Tuple[int, bool]:
+        return self.adapter.record_auth_failure(scope_key=scope_key, max_attempts=max_attempts, window_seconds=window_seconds)
+
+    def clear_auth_failures(self, scope_key: str):
+        return self.adapter.clear_auth_failures(scope_key=scope_key)
 
     def _sync_runtime_settings(self):
         """Synchronizes persisted settings into in-memory settings config."""

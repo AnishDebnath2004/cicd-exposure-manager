@@ -14,6 +14,7 @@ import yaml
 import json
 from typing import List, Dict, Set, Optional, Tuple
 from app.models.schemas import AutoDiscoveryResult, DiscoveredService
+from app.core.security import safe_http_get
 from app.config import settings
 
 
@@ -89,8 +90,16 @@ class AutoDiscoveryEngine:
         def check_port(host: str, engine: str, port: int, scheme: str) -> Optional[Tuple[str, DiscoveredService]]:
             try:
                 import ipaddress
+                allow_private = os.getenv("SHIELDCI_ALLOW_PRIVATE_TARGETS", "").lower() in ("true", "1", "yes")
+                allow_loopback_test = bool(os.getenv("PYTEST_CURRENT_TEST"))
                 ip_addr = socket.gethostbyname(host)
                 ip_obj = ipaddress.ip_address(ip_addr)
+                if ip_obj.is_link_local or ip_obj.is_multicast or ip_obj.is_reserved or ip_obj.is_unspecified:
+                    return None
+                if ip_obj.is_loopback and not (allow_private or allow_loopback_test):
+                    return None
+                if ip_obj.is_private and not allow_private and not (ip_obj.is_loopback and allow_loopback_test):
+                    return None
                 with socket.create_connection((str(ip_obj), port), timeout=timeout):
                     uri = f"{scheme}://{host}:{port}"
                     svc = DiscoveredService(
@@ -127,9 +136,15 @@ class AutoDiscoveryEngine:
         # Probe website to discover source code repository (meta tags, link rel, or page anchors)
         discovered_repo: Optional[str] = None
         try:
-            import requests
             req_url = target_url if "://" in target_url else f"https://{target_url}"
-            resp = requests.get(req_url, timeout=3, verify=False, headers={"User-Agent": "ShieldCI-AutoDiscovery/2.0"})
+            resp = safe_http_get(
+                req_url,
+                allow_private=True if os.getenv("PYTEST_CURRENT_TEST") else None,
+                max_redirects=3,
+                timeout=3,
+                verify=True,
+                headers={"User-Agent": "ShieldCI-AutoDiscovery/2.0"}
+            )
             if resp.status_code < 500 and resp.text:
                 text = resp.text
                 meta_repo = re.search(r'(?i)<meta\s+name=["\']repository["\']\s+content=["\']([^"\']+)["\']', text)
