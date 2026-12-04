@@ -274,11 +274,11 @@ class GitHubService:
         """
         Creates a Git branch, commits the remediated file, and opens a Pull Request on GitHub.
         """
-        token = github_token or os.getenv("GITHUB_TOKEN")
+        token = (github_token or "").strip()
         if not token:
             return GitHubPROpenResponse(
                 success=False,
-                message="GitHub Personal Access Token (PAT) is required. Please supply a token with 'repo' scope."
+                message="GitHub Personal Access Token (PAT) is required. Please supply a caller-scoped token with 'repo' scope."
             )
 
         parsed = cls._resolve_repo_owner_name(repo_target, token)
@@ -457,7 +457,7 @@ class GitHubService:
         perimeter findings, commits them into a single Git branch, and opens ONE unified Pull Request.
         """
         from app.core.ai_remediator import AIRemediator
-        token = github_token or os.getenv("GITHUB_TOKEN")
+        token = (github_token or "").strip()
         if not token:
             return GitHubPROpenResponse(
                 success=False,

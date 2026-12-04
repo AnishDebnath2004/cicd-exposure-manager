@@ -676,7 +676,7 @@ shieldci_audit:
           const urlInput = document.getElementById('webTargetUrl');
           const url = urlInput ? urlInput.value.trim() : '';
           if (!url) throw new Error("Please enter a website or API URL (e.g. https://example.com) or click a Preset.");
-          setProgress('50%', `<i class="fa-solid fa-globe fa-fade"></i> Inspecting SSL/TLS, headers, and endpoints for ${url}...`);
+          setProgress('50%', `<i class="fa-solid fa-globe fa-fade"></i> Inspecting SSL/TLS, headers, and endpoints for ${escapeHtml(url)}...`);
 
           response = await fetch('/api/scan', {
             method: 'POST',
@@ -985,15 +985,15 @@ shieldci_audit:
         tr.className = "hover:bg-surface-850/50 transition-colors";
         tr.innerHTML = `
           <td class="px-4 py-3.5 align-top">
-            <span class="px-2.5 py-1 text-[11px] font-bold rounded-lg border font-mono ${badgeStyle}">${f.severity}</span>
+            <span class="px-2.5 py-1 text-[11px] font-bold rounded-lg border font-mono ${badgeStyle}">${escapeHtml(f.severity)}</span>
           </td>
           <td class="px-4 py-3.5 align-top text-xs text-slate-400 font-medium whitespace-nowrap">
-            ${f.category}
+            ${escapeHtml(f.category)}
           </td>
           <td class="px-4 py-3.5 align-top">
-            <div class="font-bold text-white text-sm tracking-tight">${f.title}</div>
+            <div class="font-bold text-white text-sm tracking-tight">${escapeHtml(f.title)}</div>
             <div class="text-xs text-slate-400 mt-1 flex items-center gap-1.5 font-mono">
-              <i class="fa-regular fa-compass text-indigo-400"></i> ${f.file_path}${f.line_number ? ` : Line ${f.line_number}` : ''}
+              <i class="fa-regular fa-compass text-indigo-400"></i> ${escapeHtml(f.file_path)}${f.line_number ? ` : Line ${escapeHtml(f.line_number)}` : ''}
             </div>
             ${f.snippet ? `<pre class="mt-2 p-2 bg-surface-950 rounded-lg text-xs text-rose-300 font-mono overflow-x-auto border border-slate-800/80">${escapeHtml(f.snippet)}</pre>` : ''}
           </td>
@@ -1002,9 +1002,9 @@ shieldci_audit:
               <div class="font-semibold text-slate-200 flex items-center gap-1.5">
                 <i class="fa-solid fa-wrench text-indigo-400"></i> Remediation Advice:
               </div>
-              <p class="text-indigo-200 text-xs">${f.remediation_advice}</p>
+              <p class="text-indigo-200 text-xs">${escapeHtml(f.remediation_advice)}</p>
               <div class="pt-1.5 flex flex-wrap items-center gap-2">
-                <button data-sc-fn="openAIFixModal" data-sc-a0="${escapeHtml(f.id)}"class="px-2.5 py-1 bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-500 hover:to-purple-500 text-white rounded-lg text-[11px] font-bold shadow transition flex items-center gap-1 cursor-pointer">
+                <button data-sc-fn="openAIFixModal" data-sc-a0="${escapeHtml(f.id)}" class="px-2.5 py-1 bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-500 hover:to-purple-500 text-white rounded-lg text-[11px] font-bold shadow transition flex items-center gap-1 cursor-pointer">
                   <i class="fa-solid fa-wand-magic-sparkles text-amber-300"></i> ✨ AI Fix &amp; PR
                 </button>
                 ${f.fix_patch ? `
@@ -1034,10 +1034,10 @@ shieldci_audit:
         const tr = document.createElement('tr');
         tr.className = "hover:bg-surface-850/50 transition-colors";
         tr.innerHTML = `
-          <td class="px-4 py-3 font-semibold text-white">${c.name}</td>
-          <td class="px-4 py-3 font-mono text-xs text-indigo-400 font-semibold">${c.version}</td>
-          <td class="px-4 py-3 font-mono text-xs text-slate-400 truncate max-w-xs">${c.purl || '-'}</td>
-          <td class="px-4 py-3 font-mono text-xs text-slate-500">${c.file}</td>
+          <td class="px-4 py-3 font-semibold text-white">${escapeHtml(c.name)}</td>
+          <td class="px-4 py-3 font-mono text-xs text-indigo-400 font-semibold">${escapeHtml(c.version)}</td>
+          <td class="px-4 py-3 font-mono text-xs text-slate-400 truncate max-w-xs">${escapeHtml(c.purl || '-')}</td>
+          <td class="px-4 py-3 font-mono text-xs text-slate-500">${escapeHtml(c.file)}</td>
         `;
         tbody.appendChild(tr);
       });
@@ -1105,14 +1105,14 @@ shieldci_audit:
           tr.className = "hover:bg-surface-850/50 transition-colors";
           tr.innerHTML = `
             <td class="px-5 py-3.5">
-              <div class="font-bold text-white">${item.repo_name}</div>
-              <div class="text-xs text-slate-500 font-mono truncate max-w-xs">${item.target_path}</div>
+              <div class="font-bold text-white">${escapeHtml(item.repo_name)}</div>
+              <div class="text-xs text-slate-500 font-mono truncate max-w-xs">${escapeHtml(item.target_path)}</div>
             </td>
             <td class="px-5 py-3.5">${domainBadge}</td>
-            <td class="px-5 py-3.5 font-mono text-xs text-slate-400 uppercase">${item.source_type}</td>
-            <td class="px-5 py-3.5 text-xs text-slate-400 font-mono">${dateStr}</td>
-            <td class="px-5 py-3.5 font-mono font-bold ${item.pipeline_exposure_score > 50 ? 'text-rose-400' : 'text-emerald-400'}">${item.pipeline_exposure_score}</td>
-            <td class="px-5 py-3.5 text-xs font-bold">${item.risk_grade}</td>
+            <td class="px-5 py-3.5 font-mono text-xs text-slate-400 uppercase">${escapeHtml(item.source_type)}</td>
+            <td class="px-5 py-3.5 text-xs text-slate-400 font-mono">${escapeHtml(dateStr)}</td>
+            <td class="px-5 py-3.5 font-mono font-bold ${item.pipeline_exposure_score > 50 ? 'text-rose-400' : 'text-emerald-400'}">${escapeHtml(item.pipeline_exposure_score)}</td>
+            <td class="px-5 py-3.5 text-xs font-bold">${escapeHtml(item.risk_grade)}</td>
             <td class="px-5 py-3.5">
               <span class="px-2 py-0.5 text-[10px] font-bold rounded ${item.policy_passed ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/30' : 'bg-rose-500/10 text-rose-400 border border-rose-500/30'}">
                 ${item.policy_passed ? 'PASSED' : 'BLOCKED'}
@@ -1198,14 +1198,14 @@ shieldci_audit:
           const tr = document.createElement('tr');
           tr.className = "hover:bg-surface-850/50 transition-colors";
           tr.innerHTML = `
-            <td class="px-5 py-3.5 font-bold text-white font-mono text-xs">${s.target}</td>
+            <td class="px-5 py-3.5 font-bold text-white font-mono text-xs">${escapeHtml(s.target)}</td>
             <td class="px-5 py-3.5">${schedDomainBadge}</td>
-            <td class="px-5 py-3.5 text-xs text-slate-300 font-semibold font-mono">Every ${s.interval_minutes}m</td>
-            <td class="px-5 py-3.5 text-xs text-slate-400 font-mono">${s.last_run_at ? new Date(s.last_run_at).toLocaleTimeString() : 'Pending'}</td>
-            <td class="px-5 py-3.5 text-xs font-mono font-bold ${s.last_pes !== null && s.last_pes > 50 ? 'text-rose-400' : 'text-emerald-400'}">${s.last_pes !== null ? s.last_pes : '-'}</td>
+            <td class="px-5 py-3.5 text-xs text-slate-300 font-semibold font-mono">Every ${escapeHtml(s.interval_minutes)}m</td>
+            <td class="px-5 py-3.5 text-xs text-slate-400 font-mono">${s.last_run_at ? escapeHtml(new Date(s.last_run_at).toLocaleTimeString()) : 'Pending'}</td>
+            <td class="px-5 py-3.5 text-xs font-mono font-bold ${s.last_pes !== null && s.last_pes > 50 ? 'text-rose-400' : 'text-emerald-400'}">${s.last_pes !== null ? escapeHtml(s.last_pes) : '-'}</td>
             <td class="px-5 py-3.5">
               <span class="px-2 py-0.5 text-[10px] font-bold rounded ${s.last_status === 'PASSED' ? 'bg-emerald-500/10 text-emerald-400' : 'bg-rose-500/10 text-rose-400'}">
-                ${s.last_status || 'SCHEDULED'}
+                ${escapeHtml(s.last_status || 'SCHEDULED')}
               </span>
             </td>
             <td class="px-5 py-3.5 text-right space-x-2">
@@ -1347,8 +1347,8 @@ shieldci_audit:
       showToast("Copied patch to clipboard!", "success");
     }
     function escapeHtml(str) {
-      if (!str) return '';
-      return str.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#039;");
+      if (str === null || str === undefined) return '';
+      return String(str).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#039;");
     }
     function formatApiError(data, defaultMsg = "An unexpected error occurred.") {
       if (!data) return defaultMsg;
@@ -1764,7 +1764,7 @@ shieldci_audit:
       const panel = document.getElementById('nodeInspectorPanel');
       panel.classList.remove('hidden');
 
-      document.getElementById('inspectorNodeTitle').innerHTML = `<i class="fa-solid fa-crosshairs text-indigo-400"></i> ${escapeHtml(node.label)} <span class="text-[10px] font-mono uppercase px-2 py-0.5 rounded bg-indigo-500/20 text-indigo-300 ml-2">${node.category} &bull; ${node.severity}</span>`;
+      document.getElementById('inspectorNodeTitle').innerHTML = `<i class="fa-solid fa-crosshairs text-indigo-400"></i> ${escapeHtml(node.label)} <span class="text-[10px] font-mono uppercase px-2 py-0.5 rounded bg-indigo-500/20 text-indigo-300 ml-2">${escapeHtml(node.category)} &bull; ${escapeHtml(node.severity)}</span>`;
       document.getElementById('inspectorNodeDesc').innerText = node.detail || "Correlated security node in exploit trajectory.";
 
       const fixAdvice = node.remediation_patch || "No immediate single-line fix; refer to full unified patch.";
@@ -2662,13 +2662,6 @@ shieldci_audit:
       }
     }
 
-    const ALLOWED_ADMIN_EMAILS = ['debnathanish19@gmail.com', 'anish2004bmg@gmail.com'];
-
-    function isAllowedAdminEmail(email) {
-      if (!email) return false;
-      return ALLOWED_ADMIN_EMAILS.includes(email.trim().toLowerCase());
-    }
-
     async function handleAdminInlineSignup(event) {
       event.preventDefault();
       const email = document.getElementById('adminInlineSignupEmail').value.trim();
@@ -2690,13 +2683,6 @@ shieldci_audit:
       if (password.length < 8) {
         if (alertBox) {
           alertBox.textContent = "Password must be at least 8 characters long.";
-          alertBox.classList.remove('hidden');
-        }
-        return;
-      }
-      if (!isAllowedAdminEmail(email)) {
-        if (alertBox) {
-          alertBox.textContent = `Registration restricted: '${email}' is not authorized to register as an Administrator. Administrator privileges are reserved for the platform owner (${ALLOWED_ADMIN_EMAILS.join(', ')}).`;
           alertBox.classList.remove('hidden');
         }
         return;
@@ -3029,7 +3015,7 @@ shieldci_audit:
 
       if (role === 'admin') {
         if (badge) badge.innerHTML = `<span class="text-amber-400 font-bold"><i class="fa-solid fa-crown text-[10px]"></i> Administrator (Owner Only)</span>`;
-        if (hint) hint.innerHTML = `<i class="fa-solid fa-shield-halved text-amber-400"></i> Platform governance is restricted to authorized platform owners (${escapeHtml(ALLOWED_ADMIN_EMAILS.join(', '))}).`;
+        if (hint) hint.innerHTML = `<i class="fa-solid fa-shield-halved text-amber-400"></i> Platform governance is restricted to server-configured platform administrators.`;
         if (icon) icon.className = "fa-solid fa-crown text-amber-400";
         if (submitBtn) {
           submitBtn.className = "w-full py-3 px-4 rounded-xl font-bold text-sm bg-gradient-to-r from-amber-500 via-amber-400 to-amber-500 hover:from-amber-400 hover:to-amber-300 text-slate-950 shadow-lg shadow-amber-500/25 transition-all duration-200 flex items-center justify-center gap-2";
@@ -3178,11 +3164,6 @@ shieldci_audit:
       try {
         const preferred_domain = document.getElementById('signupPreferredDomain')?.value || 'domain_01';
         const role = document.getElementById('signupRole')?.value || 'developer';
-
-        if (role === 'admin' && !isAllowedAdminEmail(email)) {
-          showAuthAlert(`Registration restricted: '${email}' is not authorized to register as an Administrator. Administrator privileges are reserved for the platform owner (${ALLOWED_ADMIN_EMAILS.join(', ')}). Please select Developer.`, "error");
-          return;
-        }
 
         const res = await fetch('/api/auth/signup', {
           method: 'POST',
@@ -3375,7 +3356,7 @@ shieldci_audit:
           document.getElementById('forgotDispCode').textContent = data.reset_code;
           document.getElementById('forgotCode').value = data.reset_code;
         } else {
-          document.getElementById('forgotDispCode').textContent = 'Check Email / Server Logs';
+          document.getElementById('forgotDispCode').textContent = 'Check your registered email inbox';
           document.getElementById('forgotCode').value = '';
         }
 
@@ -4295,16 +4276,16 @@ shieldci_audit:
           <td class="px-5 py-3.5">
             <div class="flex items-center gap-3">
               <div class="w-8 h-8 rounded-xl ${role === 'admin' ? 'bg-gradient-to-tr from-amber-600 to-amber-400 text-slate-950' : (role === 'user' ? 'bg-gradient-to-tr from-emerald-600 to-teal-500 text-white' : 'bg-gradient-to-tr from-indigo-600 to-sky-500 text-white')} flex items-center justify-center font-bold text-xs shadow">
-                ${initial}
+                ${escapeHtml(initial)}
               </div>
               <div>
-                <div class="font-bold text-white">${u.full_name || 'Anonymous User'}</div>
-                <div class="text-xs text-slate-400 font-mono">${u.email}</div>
+                <div class="font-bold text-white">${escapeHtml(u.full_name || 'Anonymous User')}</div>
+                <div class="text-xs text-slate-400 font-mono">${escapeHtml(u.email)}</div>
               </div>
             </div>
           </td>
           <td class="px-5 py-3.5 text-xs text-slate-300 font-medium">
-            ${u.organization || '<span class="text-slate-500 italic">Personal</span>'}
+            ${u.organization ? escapeHtml(u.organization) : '<span class="text-slate-500 italic">Personal</span>'}
           </td>
           <td class="px-5 py-3.5">
             ${roleBadge}
@@ -4319,7 +4300,7 @@ shieldci_audit:
             ${mfaBadge}
           </td>
           <td class="px-5 py-3.5 text-xs text-slate-400 font-mono">
-            ${joinedDate}
+            ${escapeHtml(joinedDate)}
           </td>
           <td class="px-5 py-3.5 text-right">
             ${actionHtml}
@@ -4650,10 +4631,6 @@ shieldci_audit:
       const email = document.getElementById('userSignupEmail').value.trim();
       const password = document.getElementById('userSignupPassword').value;
       const role = document.getElementById('userSignupRole')?.value || 'developer';
-      if (role === 'admin' && !isAllowedAdminEmail(email)) {
-        showUserAuthAlert(`Registration restricted: '${email}' is not authorized to register as an Administrator. Administrator privileges are reserved for the platform owner (${ALLOWED_ADMIN_EMAILS.join(', ')}). Please select Developer.`);
-        return;
-      }
 
       const btn = document.getElementById('userSignupBtn');
       btn.disabled = true;
@@ -4727,7 +4704,7 @@ shieldci_audit:
           statusDiv.innerHTML = `
             <div class="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-surface-900 border border-slate-800 text-xs">
               <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
-              <span class="text-slate-300">Logged in: <b class="text-emerald-400">${currentUser.full_name || currentUser.email}</b> (${currentUser.role})</span>
+              <span class="text-slate-300">Logged in: <b class="text-emerald-400">${escapeHtml(currentUser.full_name || currentUser.email)}</b> (${escapeHtml(currentUser.role)})</span>
               <button data-sc-click="h_9" class="ml-1.5 px-2.5 py-1 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/40 text-indigo-300 border border-indigo-500/30 text-xs font-semibold transition flex items-center gap-1.5" title="Change Account Password"><i class="fa-solid fa-key"></i> Password</button>
               <button data-sc-click="h_10" class="ml-1 text-slate-400 hover:text-rose-400 text-xs" title="Sign Out"><i class="fa-solid fa-right-from-bracket"></i></button>
             </div>
@@ -5046,22 +5023,22 @@ shieldci_audit:
         tr.className = "hover:bg-surface-850/50 transition-colors";
         tr.innerHTML = `
           <td class="px-4 py-3.5 align-top">
-            <span class="px-2.5 py-1 text-[11px] font-bold rounded-lg border font-mono ${badgeStyle}">${f.severity}</span>
+            <span class="px-2.5 py-1 text-[11px] font-bold rounded-lg border font-mono ${badgeStyle}">${escapeHtml(f.severity)}</span>
           </td>
           <td class="px-4 py-3.5 align-top text-xs text-slate-400 font-medium whitespace-nowrap">
-            ${f.category}
+            ${escapeHtml(f.category)}
           </td>
           <td class="px-4 py-3.5 align-top">
-            <div class="font-bold text-white text-sm tracking-tight">${f.title}</div>
+            <div class="font-bold text-white text-sm tracking-tight">${escapeHtml(f.title)}</div>
             <div class="text-xs text-slate-400 mt-1 font-mono flex items-center gap-1.5">
-              <i class="fa-regular fa-compass text-emerald-400"></i> ${f.file_path}${f.line_number ? ` : Line ${f.line_number}` : ''}
+              <i class="fa-regular fa-compass text-emerald-400"></i> ${escapeHtml(f.file_path)}${f.line_number ? ` : Line ${escapeHtml(f.line_number)}` : ''}
             </div>
             ${f.snippet ? `<pre class="mt-2 p-2 bg-surface-950 rounded-lg text-xs text-rose-300 font-mono overflow-x-auto border border-slate-800">${escapeHtml(f.snippet)}</pre>` : ''}
           </td>
           <td class="px-4 py-3.5 align-top text-xs text-emerald-300">
             <div class="p-2.5 bg-emerald-950/20 border border-emerald-500/20 rounded-xl space-y-1">
               <div class="font-semibold text-slate-200 flex items-center gap-1.5"><i class="fa-solid fa-wrench text-emerald-400"></i> Remediation:</div>
-              <p class="text-emerald-200 text-xs">${f.remediation_advice}</p>
+              <p class="text-emerald-200 text-xs">${escapeHtml(f.remediation_advice)}</p>
             </div>
           </td>
         `;
@@ -5947,19 +5924,19 @@ shieldci_audit:
               <span class="px-2 py-0.5 rounded text-[10px] font-mono bg-surface-900 border border-slate-700/60 text-slate-300">${domainLabel}</span>
             </td>
             <td class="px-5 py-3.5 text-xs text-slate-400 font-mono">
-              ${dateStr}
+              ${escapeHtml(dateStr)}
             </td>
             <td class="px-5 py-3.5">
               <span class="px-2.5 py-1 rounded-full text-[10px] font-bold font-mono border ${gradeColor} inline-flex items-center gap-1.5">
-                <span>Grade ${s.risk_grade || 'N/A'}</span>
-                <span class="text-slate-400 text-[10px]">(${s.pipeline_exposure_score || 0}/100)</span>
+                <span>Grade ${escapeHtml(s.risk_grade || 'N/A')}</span>
+                <span class="text-slate-400 text-[10px]">(${escapeHtml(s.pipeline_exposure_score || 0)}/100)</span>
               </span>
             </td>
             <td class="px-5 py-3.5 text-xs">
               <div class="flex items-center gap-2">
-                <span class="font-bold text-white">${s.total_findings || 0} findings</span>
-                <span class="text-[10px] text-rose-400 font-semibold font-mono">${s.critical_count || 0} crit</span>
-                <span class="text-[10px] text-amber-400 font-semibold font-mono">${s.high_count || 0} high</span>
+                <span class="font-bold text-white">${escapeHtml(s.total_findings || 0)} findings</span>
+                <span class="text-[10px] text-rose-400 font-semibold font-mono">${escapeHtml(s.critical_count || 0)} crit</span>
+                <span class="text-[10px] text-amber-400 font-semibold font-mono">${escapeHtml(s.high_count || 0)} high</span>
               </div>
             </td>
             <td class="px-5 py-3.5 text-right space-x-2">

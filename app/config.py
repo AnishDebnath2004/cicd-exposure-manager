@@ -96,22 +96,40 @@ class PolicyGateDefaults(BaseModel):
     DEFAULT_MAX_PES: float = float(os.getenv("SHIELDCI_MAX_PES", "60.0"))
 
 
+def _detect_serverless_env() -> bool:
+    return bool(
+        os.getenv("VERCEL")
+        or os.getenv("AWS_LAMBDA_FUNCTION_NAME")
+        or os.getenv("LAMBDA_TASK_ROOT")
+    )
+
+
+def _resolve_default_app_env() -> str:
+    explicit = os.getenv("APP_ENV", "").strip()
+    if explicit:
+        return explicit.lower()
+    return "production" if _detect_serverless_env() else "development"
+
+
+def _resolve_default_debug() -> bool:
+    app_env = _resolve_default_app_env()
+    default_flag = "false" if (_detect_serverless_env() or app_env == "production") else "true"
+    return os.getenv("DEBUG", default_flag).lower() in ("true", "1", "yes")
+
+
 class AppConfig(BaseModel):
     """Master Application Configuration."""
     
     PROJECT_NAME: str = "DevSecOps CI/CD Exposure Manager"
     VERSION: str = "1.0.0"
-    APP_ENV: str = os.getenv("APP_ENV", "development")
-    DEBUG: bool = os.getenv("DEBUG", "true").lower() in ("true", "1", "yes")
+    APP_ENV: str = Field(default_factory=_resolve_default_app_env)
+    DEBUG: bool = Field(default_factory=_resolve_default_debug)
 
     # Serverless runtime detection (Vercel, AWS Lambda, Google Cloud Functions)
-    IS_SERVERLESS: bool = Field(
-        default_factory=lambda: bool(
-            os.getenv("VERCEL")
-            or os.getenv("AWS_LAMBDA_FUNCTION_NAME")
-            or os.getenv("LAMBDA_TASK_ROOT")
-        )
-    )
+    IS_SERVERLESS: bool = Field(default_factory=_detect_serverless_env)
+
+    # Local filesystem scanning is disabled in production/serverless unless explicitly opted in
+    ALLOW_LOCAL_PATHS: bool = os.getenv("SHIELDCI_ALLOW_LOCAL_PATHS", "false").lower() in ("true", "1", "yes")
     
     # Server Binding
     HOST: str = os.getenv("HOST", "0.0.0.0")
@@ -219,13 +237,10 @@ class AppConfig(BaseModel):
     NOTIFY_ON_GATE_FAILURE_ONLY: bool = True
     AUTO_FAIL_ON_TOXIC_COMBOS: bool = True
 
-    # Whitelist of emails authorized to register with the Administrator role
+    # Whitelist of emails authorized to register with the Administrator role (must be configured via env)
     ALLOWED_ADMIN_EMAILS: Set[str] = {
         e.strip().lower()
-        for e in os.getenv(
-            "ALLOWED_ADMIN_EMAILS",
-            "debnathanish19@gmail.com,anish2004bmg@gmail.com"
-        ).split(",")
+        for e in os.getenv("ALLOWED_ADMIN_EMAILS", "").split(",")
         if e.strip()
     }
 

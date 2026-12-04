@@ -145,10 +145,18 @@ def test_admin_forgot_password_lifecycle_and_role_protection():
     )
 
     try:
-        # 1. Standard user cannot request reset through Admin portal
-        with pytest.raises(HTTPException) as role_exc:
-            asyncio.run(request_password_reset(PasswordResetRequest(email=regular_email, role="admin")))
-        assert role_exc.value.status_code == 403
+        # 1. Standard user requesting Admin reset gets non-enumerating generic response (no reset code / dummy token)
+        non_admin_reset = asyncio.run(request_password_reset(PasswordResetRequest(email=regular_email, role="admin")))
+        assert non_admin_reset.status == "success"
+        assert non_admin_reset.reset_code is None
+        with pytest.raises(HTTPException) as confirm_dummy_exc:
+            asyncio.run(confirm_password_reset(PasswordResetConfirmRequest(
+                reset_token=non_admin_reset.reset_token,
+                code="000000",
+                new_password=temp_new_admin_pass,
+                confirm_password=temp_new_admin_pass
+            )))
+        assert confirm_dummy_exc.value.status_code == 400
 
         # 2. Administrator requests reset
         admin_reset_req = PasswordResetRequest(email=admin_email, role="admin")
@@ -193,12 +201,21 @@ def test_admin_forgot_password_lifecycle_and_role_protection():
 
 
 def test_nonexistent_email_rejection():
-    """Requesting password reset for non-existent email returns 404."""
+    """Requesting password reset for non-existent email avoids enumeration and yields unusable decoy token."""
+    res = asyncio.run(request_password_reset(PasswordResetRequest(
+        email="doesnotexist_981273981@shieldci.io"
+    )))
+    assert res.status == "success"
+    assert res.reset_code is None
+    assert res.reset_token is not None
     with pytest.raises(HTTPException) as exc:
-        asyncio.run(request_password_reset(PasswordResetRequest(
-            email="doesnotexist_981273981@shieldci.io"
+        asyncio.run(confirm_password_reset(PasswordResetConfirmRequest(
+            reset_token=res.reset_token,
+            code="123456",
+            new_password="ValidPassword123!",
+            confirm_password="ValidPassword123!"
         )))
-    assert exc.value.status_code == 404
+    assert exc.value.status_code == 400
 
 
 def test_password_mismatch_and_short_password_validation():

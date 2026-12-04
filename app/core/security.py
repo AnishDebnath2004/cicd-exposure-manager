@@ -401,27 +401,40 @@ def generate_numeric_code(length: int = 6) -> str:
     return "".join(secrets.choice(string.digits) for _ in range(length))
 
 
-def hash_reset_code(code: str) -> str:
+def hash_reset_code(code: str, jti: str = "") -> str:
     """
-    Hashes a reset code using SHA-256 for secure verification.
+    Computes a server-secret HMAC-SHA256 digest of the reset code bound to a token ID (jti),
+    preventing offline brute-forcing of short numeric reset PINs from the signed token payload.
     """
     clean = str(code).strip()
-    return hashlib.sha256(clean.encode("utf-8")).hexdigest()
+    msg = f"{jti}:{clean}" if jti else clean
+    return hmac.new(SECRET_KEY.encode("utf-8"), msg.encode("utf-8"), hashlib.sha256).hexdigest()
 
 
-def create_password_reset_token(user_id: str, email: str, code: str, token_version: int = 1, expires_seconds: int = 900) -> str:
+def create_password_reset_token(
+    user_id: str,
+    email: str,
+    code: str,
+    token_version: int = 1,
+    expires_seconds: int = 900,
+    jti: Optional[str] = None,
+    dummy: bool = False
+) -> str:
     """
     Issues a short-lived cryptographically signed token (15 minutes) for resetting password.
-    Embeds the SHA-256 hash of the verification code and the current token_version.
+    Embeds an HMAC-SHA256 verification digest bound to a unique jti, token_version, and expiry.
     """
     now = int(time.time())
+    token_jti = jti or secrets.token_hex(16)
     header = {"alg": "HS256", "typ": "RESET"}
     payload = {
         "sub": user_id,
         "email": email,
+        "jti": token_jti,
         "action": "password_reset",
-        "code_hash": hash_reset_code(code),
+        "code_hash": hash_reset_code(code, token_jti),
         "ver": token_version,
+        "dummy": bool(dummy),
         "iat": now,
         "exp": now + expires_seconds
     }
@@ -446,13 +459,13 @@ def decode_password_reset_token(token: str) -> Optional[Dict[str, Any]]:
     return claims
 
 
-def verify_reset_code(input_code: str, expected_code_hash: str) -> bool:
+def verify_reset_code(input_code: str, expected_code_hash: str, jti: str = "") -> bool:
     """
-    Verifies user-provided reset code against the stored/token code hash using constant-time comparison.
+    Verifies user-provided reset code against the HMAC-SHA256 token digest using constant-time comparison.
     """
     if not input_code or not expected_code_hash:
         return False
-    computed_hash = hash_reset_code(input_code)
+    computed_hash = hash_reset_code(input_code, jti=jti)
     return hmac.compare_digest(computed_hash, expected_code_hash)
 
 

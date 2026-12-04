@@ -335,9 +335,15 @@ class ExposureOrchestrator:
         sbom_components = []
         repo_file_count = 1 + len(auto_disc.discovered_db_targets)
         unified_patch = None
-        if auto_disc.discovered_repo_url:
+        if auto_disc.discovered_repo_url and RepoFetcher.is_git_url(auto_disc.discovered_repo_url):
             try:
-                with RepoFetcher.prepare_scan_target(auto_disc.discovered_repo_url) as (repo_dir, detected_repo_name, src_type):
+                from app.core.security import validate_safe_url
+                repo_candidate = auto_disc.discovered_repo_url.strip()
+                if repo_candidate.startswith(("http://", "https://")):
+                    ok_repo, _ = validate_safe_url(repo_candidate)
+                    if not ok_repo:
+                        raise ValueError("Discovered repository URL blocked by SSRF policy.")
+                with RepoFetcher.prepare_scan_target(repo_candidate) as (repo_dir, detected_repo_name, src_type):
                     counted_files = 0
                     for root, dirs, files in os.walk(repo_dir):
                         dirs[:] = [

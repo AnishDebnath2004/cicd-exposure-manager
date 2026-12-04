@@ -328,6 +328,168 @@ def test_api_authorization_and_mfa_reset_enforcement(monkeypatch):
             pass
 
 
+def test_critical_flaws_remediated(monkeypatch, tmp_path):
+    """Regression suite covering all 5 Critical Flaw remediations."""
+    import hashlib
+    from app.config import settings
+    from app.core.security import decode_password_reset_token, create_password_reset_token
+    from app.core.repo_fetcher import RepoFetcher
+    from app.core.github_service import GitHubService
+    from app.models.auth_schemas import PasswordResetRequest, PasswordResetConfirmRequest
+    from app.models.schemas import AIRemediationRequest, Finding, FindingCategory, SeverityLevel, ScanResult, ScanSummary, SourceType, TargetCategory
+    from app.main import request_password_reset, confirm_password_reset, generate_ai_remediation
+
+    # 1. Offline reset PIN cracking & single-use / 5-attempt lockout & prod 503 check
+    email = f"crit_reset_{uuid.uuid4().hex[:8]}@shieldci.io"
+    pw_h, pw_s = hash_password("InitialResetPass#1!")
+    user = storage.create_user(email=email, password_hash=pw_h, salt=pw_s, role="developer")
+    try:
+        reset_res = asyncio.run(request_password_reset(PasswordResetRequest(email=email, role="user")))
+        claims = decode_password_reset_token(reset_res.reset_token)
+        assert claims is not None and claims.get("jti")
+        plain_sha256 = hashlib.sha256(reset_res.reset_code.encode("utf-8")).hexdigest()
+        assert claims["code_hash"] != plain_sha256, "Reset code digest must use server-secret HMAC, not unsalted SHA-256"
+
+        # Exceed 5 invalid attempts -> 429 lockout even if 6th uses correct code
+        for _ in range(5):
+            try:
+                asyncio.run(confirm_password_reset(PasswordResetConfirmRequest(
+                    reset_token=reset_res.reset_token,
+                    code="999999" if reset_res.reset_code != "999999" else "000000",
+                    new_password="NewPassword#99!",
+                    confirm_password="NewPassword#99!"
+                )))
+                assert False
+            except HTTPException as he:
+                assert he.status_code in (400, 429)
+
+        try:
+            asyncio.run(confirm_password_reset(PasswordResetConfirmRequest(
+                reset_token=reset_res.reset_token,
+                code=reset_res.reset_code,
+                new_password="NewPassword#99!",
+                confirm_password="NewPassword#99!"
+            )))
+            assert False, "Locked-out reset token must not succeed after 5 failures"
+        except HTTPException as he:
+            assert he.status_code == 429
+
+        # Fresh token single-use consumption
+        reset_res2 = asyncio.run(request_password_reset(PasswordResetRequest(email=email, role="user")))
+        conf2 = asyncio.run(confirm_password_reset(PasswordResetConfirmRequest(
+            reset_token=reset_res2.reset_token,
+            code=reset_res2.reset_code,
+            new_password="NewPassword#88!",
+            confirm_password="NewPassword#88!"
+        )))
+        assert conf2.status == "success"
+        # Same token replay must fail even if version hadn't prevented it
+        try:
+            asyncio.run(confirm_password_reset(PasswordResetConfirmRequest(
+                reset_token=reset_res2.reset_token,
+                code=reset_res2.reset_code,
+                new_password="ReplayPassword#77!",
+                confirm_password="ReplayPassword#77!"
+            )))
+            assert False
+        except HTTPException as he:
+            assert he.status_code in (400, 429)
+
+        # In production without PYTEST_CURRENT_TEST and without SMTP_HOST -> fails closed (503)
+        monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+        monkeypatch.delenv("SMTP_HOST", raising=False)
+        monkeypatch.setattr(settings, "APP_ENV", "production")
+        monkeypatch.setattr(settings, "IS_SERVERLESS", True)
+        try:
+            asyncio.run(request_password_reset(PasswordResetRequest(email=email, role="user")))
+            assert False, "Production reset without SMTP_HOST should fail closed with 503"
+        except HTTPException as he:
+            assert he.status_code == 503
+    finally:
+        with storage.adapter._get_connection() as conn:
+            conn.cursor().execute("DELETE FROM users WHERE id = ?", (user.id,))
+            conn.commit()
+
+    # 2. Hardcoded default admin password is removed: _auto_seed_owner_admin does not seed without env password
+    monkeypatch.delenv("SHIELDCI_ADMIN_PASSWORD", raising=False)
+    monkeypatch.setattr(settings, "ALLOWED_ADMIN_EMAILS", {"unconfigured_owner@shieldci.io"})
+    storage._auto_seed_owner_admin()
+    assert storage.get_user_by_email("unconfigured_owner@shieldci.io") is None
+
+    # 3. Local path restriction & AI remediation path traversal confinement
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    monkeypatch.setattr(settings, "ALLOW_LOCAL_PATHS", False)
+    try:
+        with RepoFetcher.prepare_scan_target(os.path.join(settings.BASE_DIR, "app")) as _:
+            assert False, "Arbitrary server directory scan must be blocked"
+    except ValueError as ve:
+        assert "disabled" in str(ve).lower()
+
+    # Path traversal inside generate_ai_remediation must not read files outside scan target
+    secret_outside = tmp_path / "host_secret.txt"
+    secret_outside.write_text("SECRET_MARKER_DO_NOT_READ=12345", encoding="utf-8")
+    demo_dir = os.path.realpath(os.path.join(settings.BASE_DIR, "sample_vulnerable_repo"))
+    trav_finding = Finding(
+        id="f-trav",
+        category=FindingCategory.SAST_VULNERABILITY,
+        severity=SeverityLevel.HIGH,
+        title="Path Traversal Probe",
+        description="desc",
+        file_path="../app/config.py",
+        remediation_advice="fix"
+    )
+    trav_scan = ScanResult(
+        scan_id=f"scan-trav-{uuid.uuid4().hex[:8]}",
+        target_path=demo_dir,
+        repo_name="sample_vulnerable_repo",
+        source_type=SourceType.LOCAL,
+        target_type=TargetCategory.REPOSITORY,
+        summary=ScanSummary(
+            total_findings=1, critical_count=0, high_count=1, medium_count=0,
+            low_count=0, info_count=0, pipeline_exposure_score=12.0,
+            risk_grade="B", policy_passed=True, scan_duration_seconds=0.1, scanned_files_count=1
+        ),
+        findings=[trav_finding]
+    )
+    storage.save_scan(trav_scan)
+    try:
+        ai_res = asyncio.run(generate_ai_remediation(AIRemediationRequest(scan_id=trav_scan.scan_id, finding_id="f-trav")))
+        assert "SECRET_MARKER" not in (ai_res.original_code or "")
+        assert "AppConfig" not in (ai_res.original_code or "")
+    finally:
+        storage.delete_scan(trav_scan.scan_id)
+
+    # 4. Server GITHUB_TOKEN env var is never used as implicit fallback for PR creation
+    monkeypatch.setenv("GITHUB_TOKEN", "ghp_server_secret_should_never_leak")
+    pr1 = GitHubService.open_remediation_pr(
+        repo_target="octocat/demo",
+        file_path="a.py",
+        remediated_content="x = 1",
+        finding_title="Test",
+        finding_id="f1",
+        github_token=None
+    )
+    assert pr1.success is False
+    assert "token" in pr1.message.lower()
+    pr2 = GitHubService.open_batch_remediation_pr(
+        repo_target="octocat/demo",
+        findings=[trav_finding],
+        github_token=None
+    )
+    assert pr2.success is False
+    assert "token" in pr2.message.lower()
+
+    # 5. Frontend XSS escaping check on previously raw templates
+    app_js_path = os.path.join(settings.BASE_DIR, "app", "static", "app.js")
+    with open(app_js_path, "r", encoding="utf-8") as jf:
+        app_js = jf.read()
+    assert "${escapeHtml(f.title)}" in app_js
+    assert "${escapeHtml(c.name)}" in app_js
+    assert "${escapeHtml(u.email)}" in app_js
+    assert "${escapeHtml(s.target)}" in app_js
+    assert "ShieldCI@Admin2026!" not in app_js
+
+
 if __name__ == "__main__":
     print("=" * 50)
     print(" ShieldCI Production Security Hardening Test Suite ")

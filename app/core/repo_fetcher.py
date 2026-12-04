@@ -344,6 +344,34 @@ class RepoFetcher:
                 pass
 
     @classmethod
+    def get_allowed_local_roots(cls) -> list:
+        """Returns canonical local directory roots permitted for filesystem scanning."""
+        roots = []
+        demo_repo = os.path.realpath(os.path.join(settings.BASE_DIR, "sample_vulnerable_repo"))
+        if os.path.isdir(demo_repo):
+            roots.append(demo_repo)
+        if getattr(settings, "ALLOW_LOCAL_PATHS", False) or os.getenv("PYTEST_CURRENT_TEST"):
+            roots.append(os.path.realpath(tempfile.gettempdir()))
+            roots.append(os.path.realpath(settings.TEMP_SCAN_DIR))
+            if getattr(settings, "ALLOW_LOCAL_PATHS", False):
+                roots.append(os.path.realpath(os.getcwd()))
+        return roots
+
+    @classmethod
+    def is_allowed_local_scan_path(cls, candidate_path: str) -> bool:
+        """Verifies that a local path resolves canonically within an allowed scan root."""
+        if not candidate_path or not isinstance(candidate_path, str):
+            return False
+        real_candidate = os.path.realpath(os.path.abspath(candidate_path))
+        for root in cls.get_allowed_local_roots():
+            try:
+                if os.path.commonpath([root, real_candidate]) == root:
+                    return True
+            except ValueError:
+                continue
+        return False
+
+    @classmethod
     @contextmanager
     def prepare_scan_target(
         cls,
@@ -361,10 +389,25 @@ class RepoFetcher:
         cls.raise_if_profile_url(cleaned_target)
 
         try:
-            if is_zip_upload or (cleaned_target.endswith(".zip") and os.path.isfile(cleaned_target)):
+            if is_zip_upload:
+                zip_real = os.path.realpath(os.path.abspath(cleaned_target))
+                temp_root = os.path.realpath(settings.TEMP_SCAN_DIR)
+                if os.path.commonpath([temp_root, zip_real]) != temp_root and not cls.is_allowed_local_scan_path(zip_real):
+                    raise ValueError("Uploaded archive path is outside the temporary scan directory.")
                 temp_dir = tempfile.mkdtemp(prefix="shieldci_zip_", dir=settings.TEMP_SCAN_DIR)
                 temp_dir_to_clean = temp_dir
-                scan_path = cls.extract_zip_archive(cleaned_target, temp_dir)
+                scan_path = cls.extract_zip_archive(zip_real, temp_dir)
+                repo_name = cls.extract_repo_name(cleaned_target)
+                yield scan_path, repo_name, SourceType.UPLOAD
+
+            elif cleaned_target.endswith(".zip") and os.path.isfile(cleaned_target):
+                if not cls.is_allowed_local_scan_path(cleaned_target):
+                    raise ValueError(
+                        "Direct local ZIP path scanning is disabled. Upload the .zip archive or use a public Git URL."
+                    )
+                temp_dir = tempfile.mkdtemp(prefix="shieldci_zip_", dir=settings.TEMP_SCAN_DIR)
+                temp_dir_to_clean = temp_dir
+                scan_path = cls.extract_zip_archive(os.path.realpath(cleaned_target), temp_dir)
                 repo_name = cls.extract_repo_name(cleaned_target)
                 yield scan_path, repo_name, SourceType.UPLOAD
 
@@ -376,8 +419,12 @@ class RepoFetcher:
                 yield scan_path, repo_name, SourceType.GIT
 
             else:
-                # Local filesystem path
-                abs_path = os.path.abspath(cleaned_target)
+                # Restricted local filesystem path (only bundled demo repo or opted-in roots)
+                if not cls.is_allowed_local_scan_path(cleaned_target):
+                    raise ValueError(
+                        "Arbitrary local filesystem path scanning is disabled. Provide a Git URL, upload a .zip archive, or use './sample_vulnerable_repo'."
+                    )
+                abs_path = os.path.realpath(os.path.abspath(cleaned_target))
                 if not os.path.exists(abs_path):
                     raise FileNotFoundError(f"Local repository path does not exist: {cleaned_target}")
                 repo_name = os.path.basename(abs_path.rstrip("/\\")) or "Repository"

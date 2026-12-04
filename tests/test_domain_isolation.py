@@ -123,11 +123,26 @@ def test_admin_governance_strictly_protected():
         print("[OK] Admin Console remains strictly protected against non-admin developers (403 Forbidden)")
 
 
+def ensure_test_admin():
+    admin_dict = storage.get_user_by_email("debnathanish19@gmail.com")
+    if not admin_dict:
+        from app.core.security import hash_password
+        pw_h, pw_s = hash_password("EphemeralTestAdmin#2026!")
+        storage.create_user(
+            email="debnathanish19@gmail.com",
+            password_hash=pw_h,
+            salt=pw_s,
+            full_name="Test Admin",
+            role="admin",
+            preferred_domain="domain_01"
+        )
+        admin_dict = storage.get_user_by_email("debnathanish19@gmail.com")
+    return UserResponse(**admin_dict)
+
+
 def test_admin_multi_domain_governance():
     print("Testing Administrator Multi-Domain Governance...")
-    admin_dict = storage.get_user_by_email("debnathanish19@gmail.com")
-    assert admin_dict is not None
-    admin = UserResponse(**admin_dict)
+    admin = ensure_test_admin()
     assert admin.role == "admin"
 
     res_admin = asyncio.run(require_admin(admin))
@@ -137,9 +152,7 @@ def test_admin_multi_domain_governance():
 
 def test_admin_user_deletion_and_role_delegation():
     print("Testing Administrator User Deletion & Role Delegation...")
-    admin_dict = storage.get_user_by_email("debnathanish19@gmail.com")
-    assert admin_dict is not None
-    admin = UserResponse(**admin_dict)
+    admin = ensure_test_admin()
 
     # 1. Create a dummy developer
     dev, _ = create_test_dev("domain_01")

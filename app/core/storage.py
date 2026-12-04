@@ -147,6 +147,14 @@ class SQLiteStorageAdapter:
                     updated_at TEXT NOT NULL
                 )
             """)
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS password_reset_tokens (
+                    jti TEXT PRIMARY KEY,
+                    failed_attempts INTEGER NOT NULL DEFAULT 0,
+                    consumed INTEGER NOT NULL DEFAULT 0,
+                    expires_at INTEGER NOT NULL
+                )
+            """)
 
             # Migration check: ensure target_type and user_email exist
             cursor.execute("PRAGMA table_info(scans)")
@@ -814,6 +822,57 @@ class SQLiteStorageAdapter:
             cursor.execute("DELETE FROM system_settings")
             conn.commit()
 
+    def check_reset_token_status(self, jti: str, max_attempts: int = 5) -> Tuple[bool, int]:
+        """Returns (is_usable, failed_attempts) for a password reset token ID."""
+        if not jti:
+            return False, max_attempts
+        now_ts = int(datetime.utcnow().timestamp())
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("DELETE FROM password_reset_tokens WHERE expires_at < ?", (now_ts,))
+            cursor.execute(
+                "SELECT failed_attempts, consumed FROM password_reset_tokens WHERE jti = ?",
+                (jti,)
+            )
+            row = cursor.fetchone()
+            conn.commit()
+            if not row:
+                return True, 0
+            attempts = int(row["failed_attempts"])
+            consumed = bool(row["consumed"])
+            if consumed or attempts >= max_attempts:
+                return False, attempts
+            return True, attempts
+
+    def record_reset_token_failure(self, jti: str, expires_at_ts: int) -> int:
+        """Increments failed verification count for a reset token ID and returns new count."""
+        if not jti:
+            return 5
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("""
+                INSERT INTO password_reset_tokens (jti, failed_attempts, consumed, expires_at)
+                VALUES (?, 1, 0, ?)
+                ON CONFLICT(jti) DO UPDATE SET failed_attempts = failed_attempts + 1
+            """, (jti, int(expires_at_ts)))
+            cursor.execute("SELECT failed_attempts FROM password_reset_tokens WHERE jti = ?", (jti,))
+            row = cursor.fetchone()
+            conn.commit()
+            return int(row["failed_attempts"]) if row else 1
+
+    def consume_reset_token(self, jti: str, expires_at_ts: int):
+        """Marks a password reset token ID as consumed so it cannot be replayed."""
+        if not jti:
+            return
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("""
+                INSERT INTO password_reset_tokens (jti, failed_attempts, consumed, expires_at)
+                VALUES (?, 0, 1, ?)
+                ON CONFLICT(jti) DO UPDATE SET consumed = 1
+            """, (jti, int(expires_at_ts)))
+            conn.commit()
+
 
 # ==============================================================
 # PostgreSQL Storage Adapter (Production, Cloud & Serverless)
@@ -992,6 +1051,16 @@ class PostgresStorageAdapter:
                         key VARCHAR(128) PRIMARY KEY,
                         value_json TEXT NOT NULL,
                         updated_at VARCHAR(64) NOT NULL
+                    );
+                """)
+
+                # 6. Password Reset Token Tracking (Single-Use & Attempt Lockout)
+                cursor.execute("""
+                    CREATE TABLE IF NOT EXISTS password_reset_tokens (
+                        jti VARCHAR(128) PRIMARY KEY,
+                        failed_attempts INTEGER NOT NULL DEFAULT 0,
+                        consumed INTEGER NOT NULL DEFAULT 0,
+                        expires_at BIGINT NOT NULL
                     );
                 """)
 
@@ -1727,6 +1796,55 @@ class PostgresStorageAdapter:
                 cursor.execute("DELETE FROM system_settings")
             conn.commit()
 
+    def check_reset_token_status(self, jti: str, max_attempts: int = 5) -> Tuple[bool, int]:
+        if not jti:
+            return False, max_attempts
+        now_ts = int(datetime.utcnow().timestamp())
+        with self._get_connection() as conn:
+            with self._get_cursor(conn) as cursor:
+                cursor.execute("DELETE FROM password_reset_tokens WHERE expires_at < %s", (now_ts,))
+                cursor.execute(
+                    "SELECT failed_attempts, consumed FROM password_reset_tokens WHERE jti = %s",
+                    (jti,)
+                )
+                row = cursor.fetchone()
+            conn.commit()
+            if not row:
+                return True, 0
+            attempts = int(row["failed_attempts"])
+            consumed = bool(row["consumed"])
+            if consumed or attempts >= max_attempts:
+                return False, attempts
+            return True, attempts
+
+    def record_reset_token_failure(self, jti: str, expires_at_ts: int) -> int:
+        if not jti:
+            return 5
+        with self._get_connection() as conn:
+            with self._get_cursor(conn) as cursor:
+                cursor.execute("""
+                    INSERT INTO password_reset_tokens (jti, failed_attempts, consumed, expires_at)
+                    VALUES (%s, 1, 0, %s)
+                    ON CONFLICT (jti) DO UPDATE SET
+                        failed_attempts = password_reset_tokens.failed_attempts + 1;
+                """, (jti, int(expires_at_ts)))
+                cursor.execute("SELECT failed_attempts FROM password_reset_tokens WHERE jti = %s", (jti,))
+                row = cursor.fetchone()
+            conn.commit()
+            return int(row["failed_attempts"]) if row else 1
+
+    def consume_reset_token(self, jti: str, expires_at_ts: int):
+        if not jti:
+            return
+        with self._get_connection() as conn:
+            with self._get_cursor(conn) as cursor:
+                cursor.execute("""
+                    INSERT INTO password_reset_tokens (jti, failed_attempts, consumed, expires_at)
+                    VALUES (%s, 0, 1, %s)
+                    ON CONFLICT (jti) DO UPDATE SET consumed = 1;
+                """, (jti, int(expires_at_ts)))
+            conn.commit()
+
 
 # ==============================================================
 # Master Storage Engine (Dual-Engine Proxy)
@@ -1753,23 +1871,28 @@ class StorageEngine:
 
     def _auto_seed_owner_admin(self):
         """
-        Seeds the platform owner admin accounts if not already present.
-        Uses deterministic UUIDs to prevent admin lockout in ephemeral hosting environments
-        (Vercel, Render free tier, containers) across worker redeploys and cold starts.
+        Seeds authorized platform owner admin accounts ONLY when both ALLOWED_ADMIN_EMAILS
+        and SHIELDCI_ADMIN_PASSWORD are explicitly configured via environment variables.
+        Never falls back to a hardcoded default password in source code.
         """
         try:
             from app.core.security import hash_password
-            for admin_email in ["debnathanish19@gmail.com", "anish2004bmg@gmail.com"]:
+            seed_pw = os.getenv("SHIELDCI_ADMIN_PASSWORD", "").strip()
+            for admin_email in sorted(settings.ALLOWED_ADMIN_EMAILS):
                 existing = self.get_user_by_email(admin_email)
                 if not existing:
-                    seed_pw = os.getenv("SHIELDCI_ADMIN_PASSWORD", "ShieldCI@Admin2026!")
+                    if not seed_pw:
+                        logger.info(
+                            f"SHIELDCI_ADMIN_PASSWORD not configured; skipping auto-seed for {admin_email}."
+                        )
+                        continue
                     pw_hash, salt = hash_password(seed_pw)
                     det_id = str(uuid.uuid5(uuid.NAMESPACE_DNS, admin_email))
                     self.create_user(
                         email=admin_email,
                         password_hash=pw_hash,
                         salt=salt,
-                        full_name="Anish Debnath",
+                        full_name="Platform Administrator",
                         organization="ShieldCI Platform Owner",
                         role="admin",
                         preferred_domain="domain_01",
@@ -1992,6 +2115,15 @@ class StorageEngine:
 
     def get_user_scans(self, user_email: str, limit: int = 50) -> List[ScanHistorySummary]:
         return self.adapter.get_user_scans(user_email=user_email, limit=limit)
+
+    def check_reset_token_status(self, jti: str, max_attempts: int = 5) -> Tuple[bool, int]:
+        return self.adapter.check_reset_token_status(jti=jti, max_attempts=max_attempts)
+
+    def record_reset_token_failure(self, jti: str, expires_at_ts: int) -> int:
+        return self.adapter.record_reset_token_failure(jti=jti, expires_at_ts=expires_at_ts)
+
+    def consume_reset_token(self, jti: str, expires_at_ts: int):
+        return self.adapter.consume_reset_token(jti=jti, expires_at_ts=expires_at_ts)
 
     def _sync_runtime_settings(self):
         """Synchronizes persisted settings into in-memory settings config."""

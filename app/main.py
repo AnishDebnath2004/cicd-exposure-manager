@@ -12,10 +12,13 @@ import hashlib
 import hmac
 import os
 import shutil
+import smtplib
+import ssl as _ssl
 import tempfile
 import urllib.parse
 from contextlib import asynccontextmanager
 from datetime import datetime
+from email.message import EmailMessage
 from typing import Any, List, Optional, Union
 
 
@@ -53,6 +56,7 @@ from app.core.security import (
     verify_reset_code
 )
 from app.core.orchestrator import ExposureOrchestrator
+from app.core.repo_fetcher import RepoFetcher
 from app.core.storage import storage
 from app.core.scheduler import scheduler
 from app.core.ai_remediator import AIRemediator
@@ -765,13 +769,18 @@ async def generate_ai_remediation(
     if not target_finding:
         raise HTTPException(status_code=404, detail=f"Finding '{req.finding_id}' not found in scan.")
 
-    # Try reading original file content if path is valid on filesystem
+    # Try reading original file content ONLY if path is strictly confined within an allowed local root
     original_content = None
-    if scan.target_path and os.path.exists(scan.target_path):
-        candidate_path = os.path.join(scan.target_path, target_finding.file_path.lstrip("/\\"))
-        if os.path.isfile(candidate_path):
+    if scan.target_path and os.path.exists(scan.target_path) and RepoFetcher.is_allowed_local_scan_path(scan.target_path):
+        base_real = os.path.realpath(scan.target_path)
+        candidate_real = os.path.realpath(os.path.join(base_real, target_finding.file_path.lstrip("/\\")))
+        try:
+            in_bounds = os.path.commonpath([base_real, candidate_real]) == base_real
+        except ValueError:
+            in_bounds = False
+        if in_bounds and os.path.isfile(candidate_real):
             try:
-                with open(candidate_path, "r", encoding="utf-8", errors="ignore") as f:
+                with open(candidate_real, "r", encoding="utf-8", errors="ignore") as f:
                     original_content = f.read()
             except Exception:
                 pass
@@ -790,7 +799,7 @@ async def generate_ai_remediation(
             owner, repo = parsed
             branch = scan.branch or "main"
             clean_fp = target_finding.file_path.replace("\\", "/").lstrip("/")
-            token = req.github_token or os.getenv("GITHUB_TOKEN")
+            token = (req.github_token or "").strip() or None
             headers = {"User-Agent": "ShieldCI-Exposure-Manager/2.0"}
             if token:
                 headers["Authorization"] = f"Bearer {token}"
@@ -850,8 +859,15 @@ async def create_remediation_github_pr(
     and opens a complete Pull Request with security advisories.
     """
     scan = storage.get_scan(req.scan_id) if req.scan_id else None
+    if req.scan_id and not scan:
+        raise HTTPException(status_code=404, detail=f"Scan record '{req.scan_id}' not found.")
     if scan:
         _assert_scan_access(scan, current_user)
+    elif not _resolve_optional_user(current_user):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Authentication or a valid scan context is required to open remediation PRs."
+        )
     repo_target = _resolve_repo_target_from_scan(req.repo_url, scan)
 
     if not repo_target:
@@ -1088,7 +1104,7 @@ async def signup(req: UserSignupRequest):
         if clean_email not in settings.ALLOWED_ADMIN_EMAILS:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
-                detail=f"Registration restricted: Account '{req.email}' is not authorized to register as an Administrator. Administrator privileges are strictly reserved for the platform owner ({', '.join(sorted(settings.ALLOWED_ADMIN_EMAILS))}). Please register as a Developer or User."
+                detail=f"Registration restricted: Account '{req.email}' is not authorized to register as an Administrator. Administrator privileges are restricted to configured platform administrators. Please register as a Developer or User."
             )
 
     pw_hash, salt = hash_password(req.password)
@@ -1309,6 +1325,42 @@ async def change_password(
     }
 
 
+def _send_password_reset_email(to_email: str, reset_code: str, account_type_label: str) -> None:
+    """Sends a password reset verification code over configured SMTP."""
+    smtp_host = os.getenv("SMTP_HOST", "").strip()
+    if not smtp_host:
+        raise RuntimeError("SMTP_HOST is not configured.")
+    smtp_port = int(os.getenv("SMTP_PORT", "587"))
+    smtp_user = os.getenv("SMTP_USER", "").strip()
+    smtp_password = os.getenv("SMTP_PASSWORD", "")
+    smtp_from = os.getenv("SMTP_FROM", smtp_user or "noreply@shieldci.local").strip()
+    use_tls = os.getenv("SMTP_USE_TLS", "true").lower() in ("true", "1", "yes")
+
+    msg = EmailMessage()
+    msg["Subject"] = f"ShieldCI {account_type_label} Password Reset Code"
+    msg["From"] = smtp_from
+    msg["To"] = to_email
+    msg.set_content(
+        f"Your ShieldCI password reset verification code is: {reset_code}\n\n"
+        f"This code expires in 15 minutes and can only be used once.\n"
+        f"If you did not request a password reset, please ignore this email."
+    )
+
+    if use_tls and smtp_port == 465:
+        ctx = _ssl.create_default_context()
+        with smtplib.SMTP_SSL(smtp_host, smtp_port, timeout=10, context=ctx) as server:
+            if smtp_user:
+                server.login(smtp_user, smtp_password)
+            server.send_message(msg)
+    else:
+        with smtplib.SMTP(smtp_host, smtp_port, timeout=10) as server:
+            if use_tls:
+                server.starttls(context=_ssl.create_default_context())
+            if smtp_user:
+                server.login(smtp_user, smtp_password)
+            server.send_message(msg)
+
+
 # ==============================================================
 # Password Reset / Forgot Password Endpoints (Both Admin & Users)
 # ==============================================================
@@ -1317,60 +1369,91 @@ async def change_password(
 async def request_password_reset(req: PasswordResetRequest):
     """
     Initiates password reset process for Admin or User accounts.
-    Generates a secure verification code and time-limited reset token.
+    Prevents user/role enumeration, dispatches via SMTP in production, and binds reset PINs
+    with a server-secret HMAC + single-use jti.
     """
     clean_email = req.email.strip().lower()
+    smtp_host = os.getenv("SMTP_HOST", "").strip()
+    is_pytest = bool(os.getenv("PYTEST_CURRENT_TEST"))
+    allow_demo_flag = os.getenv("SHIELDCI_ALLOW_DEMO_RESET_CODE", "").lower()
+
+    # Demo code exposure is allowed only during automated tests or explicit non-serverless local dev opt-in
+    expose_demo_code = (
+        (is_pytest and allow_demo_flag not in ("false", "0", "no") and not smtp_host)
+        or (
+            not settings.IS_SERVERLESS
+            and settings.APP_ENV == "development"
+            and allow_demo_flag in ("true", "1", "yes")
+            and not smtp_host
+        )
+    )
+
+    if not expose_demo_code and not smtp_host:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Password reset email delivery is not configured on this server (SMTP_HOST unset). Contact your administrator."
+        )
+
     user_record = storage.get_user_by_email(clean_email)
-    if not user_record:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"No account found registered with email '{clean_email}'. Please check your email address or sign up."
-        )
+    user_role = user_record.get("role", "developer") if user_record else None
+    is_role_eligible = (
+        user_record is not None
+        and not (req.role == "admin" and user_role != "admin")
+        and not (req.role in ("user", "developer") and user_role not in ("user", "developer", "admin"))
+    )
 
-    user_role = user_record.get("role", "developer")
-
-    # Strict role validation if password reset was requested specifically from the Admin section
-    if req.role == "admin" and user_role != "admin":
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail=f"Access denied: Account '{clean_email}' is registered as a {user_role}. Administrator password reset is strictly reserved for platform administrators."
-        )
-    elif req.role in ("user", "developer") and user_role not in ("user", "developer", "admin"):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail=f"Access denied: Account '{clean_email}' is not authorized for user access."
-        )
-
-    # Generate 6-digit numeric verification code
+    # Generate 6-digit numeric verification code (also performed for ineligible targets to equalize timing)
     reset_code = generate_numeric_code(6)
-    token_version = user_record.get("token_version", 1)
+    generic_msg = f"If an eligible account exists for {clean_email}, a password reset verification code has been dispatched."
 
-    # Generate cryptographically signed reset token valid for 15 minutes
+    if not is_role_eligible:
+        decoy_token = create_password_reset_token(
+            user_id="00000000-0000-0000-0000-000000000000",
+            email=clean_email,
+            code=reset_code,
+            token_version=1,
+            expires_seconds=900,
+            dummy=True
+        )
+        return PasswordResetRequestResponse(
+            status="success",
+            message=generic_msg,
+            reset_token=decoy_token,
+            reset_code=None,
+            email=clean_email,
+            role=req.role or "developer",
+            mfa_required=False
+        )
+
+    token_version = user_record.get("token_version", 1)
     reset_token = create_password_reset_token(
         user_id=user_record["id"],
         email=clean_email,
         code=reset_code,
         token_version=token_version,
-        expires_seconds=900
+        expires_seconds=900,
+        dummy=False
     )
 
     mfa_enabled = bool(user_record.get("mfa_enabled"))
     account_type_label = "Administrator" if user_role == "admin" else "User / Developer"
-    expose_demo_code = (
-        os.getenv("SHIELDCI_ALLOW_DEMO_RESET_CODE", "").lower() in ("true", "1", "yes")
-        or (
-            os.getenv("SHIELDCI_ALLOW_DEMO_RESET_CODE", "").lower() not in ("false", "0", "no")
-            and (settings.APP_ENV == "development" or bool(os.getenv("PYTEST_CURRENT_TEST")))
-            and not os.getenv("SMTP_HOST")
-        )
-    )
+
+    if smtp_host and not expose_demo_code:
+        try:
+            await asyncio.to_thread(_send_password_reset_email, clean_email, reset_code, account_type_label)
+        except Exception as e:
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail="Unable to dispatch password reset email via configured SMTP server."
+            ) from e
+
     if expose_demo_code:
         message = (
             f"Password reset verification code generated for {account_type_label} account ({clean_email}). "
             f"Verification Code: {reset_code}"
         )
     else:
-        message = f"If an account exists for {clean_email}, a password reset verification code has been dispatched."
+        message = generic_msg
 
     return PasswordResetRequestResponse(
         status="success",
@@ -1388,13 +1471,28 @@ async def request_password_reset(req: PasswordResetRequest):
 async def confirm_password_reset(req: PasswordResetConfirmRequest):
     """
     Verifies the reset code against the signed reset token and updates the account password.
-    Automatically revokes previous sessions by incrementing token_version.
+    Enforces single-use jti consumption and strict 5-attempt brute-force lockout.
     """
     claims = decode_password_reset_token(req.reset_token)
     if not claims or not claims.get("sub"):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Password reset session has expired or is invalid. Please request a new reset verification code."
+        )
+
+    jti = claims.get("jti", "")
+    exp_ts = int(claims.get("exp") or 0)
+    if claims.get("dummy") or not jti:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid verification code. Please check your 6-digit code and try again."
+        )
+
+    is_usable, _ = storage.check_reset_token_status(jti, max_attempts=5)
+    if not is_usable:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="This password reset session has been used or locked after too many invalid attempts. Please request a new verification code."
         )
 
     user_id = claims["sub"]
@@ -1416,8 +1514,14 @@ async def confirm_password_reset(req: PasswordResetConfirmRequest):
             detail="This password reset token has already been used or was invalidated. Please request a new verification code."
         )
 
-    # Constant-time comparison of reset code
-    if not verify_reset_code(req.code, claims.get("code_hash", "")):
+    # Constant-time server-secret HMAC comparison of reset code bound to jti
+    if not verify_reset_code(req.code, claims.get("code_hash", ""), jti=jti):
+        attempts = storage.record_reset_token_failure(jti, exp_ts)
+        if attempts >= 5:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Too many invalid verification attempts. Please request a new reset verification code."
+            )
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Invalid verification code. Please check your 6-digit code and try again."
@@ -1448,10 +1552,14 @@ async def confirm_password_reset(req: PasswordResetConfirmRequest):
                 storage.consume_user_recovery_code(user_id, matched_hash)
                 mfa_valid = True
         if not mfa_valid:
+            storage.record_reset_token_failure(jti, exp_ts)
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Invalid Multi-Factor Authentication (MFA) code or recovery code."
             )
+
+    # Mark token consumed prior to credential update so concurrent replays fail
+    storage.consume_reset_token(jti, exp_ts)
 
     # Hash and persist new password
     pw_hash, salt = hash_password(req.new_password)
