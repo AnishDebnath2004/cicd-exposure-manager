@@ -895,6 +895,90 @@ def test_honest_self_scanning_and_no_hardcoded_discovery(monkeypatch):
     assert discovery.discovered_repo_url is None
 
 
+def test_low_frontend_routing_and_ux_flaws_remediated():
+    """#17 & #18: Verifies Docs preset IDs, precompiled Tailwind CSS + CSP, form wrapping, storage labels, and static routes."""
+    import os
+    import re
+    from html.parser import HTMLParser
+    from starlette.requests import Request
+    from starlette.responses import Response
+    from app.main import add_security_headers, serve_favicon, serve_robots
+
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    html_path = os.path.join(root, "app", "static", "index.html")
+    js_path = os.path.join(root, "app", "static", "app.js")
+    tw_css_path = os.path.join(root, "app", "static", "tailwind.min.css")
+    favicon_svg_path = os.path.join(root, "app", "static", "favicon.svg")
+
+    html = open(html_path, encoding="utf-8").read()
+    js = open(js_path, encoding="utf-8").read()
+
+    # #17: Docs sample presets reference valid DOM IDs and domain scan triggers
+    assert "getElementById('targetInput')" not in js
+    assert "getElementById('webTargetInput')" not in js
+    assert "document.getElementById('gitRepoUrl')" in js
+    assert "document.getElementById('webTargetUrl')" in js
+    assert 'data-sc-click="h_144"' in html and 'data-sc-click="h_145"' in html
+
+    # Verify every data-sc-* handler attribute in index.html exists in SC_HANDLERS in app.js
+    used_handlers = set(re.findall(r'data-sc-(?:click|change|submit|input|dragover|dragleave|drop)="(h_\d+)"', html))
+    defined_handlers = set(re.findall(r'\b(h_\d+)\s*:\s*function\(', js))
+    assert used_handlers, "Expected delegated data-sc-* handlers in index.html"
+    assert used_handlers.issubset(defined_handlers), f"Undefined handlers: {used_handlers - defined_handlers}"
+
+    # #18a: Precompiled static Tailwind CSS bundle replaces runtime Play CDN
+    assert "https://cdn.tailwindcss.com" not in html
+    assert "/static/tailwind-config.js" not in html
+    assert "/static/tailwind.min.css" in html
+    assert os.path.isfile(tw_css_path) and os.path.getsize(tw_css_path) > 20000
+    tw_css = open(tw_css_path, encoding="utf-8").read()
+    assert ".bg-surface-950" in tw_css and ".glass-card" not in tw_css
+
+    # #18b: Every <input type="password"> sits inside a <form> and specifies autocomplete
+    class _PasswordAudit(HTMLParser):
+        def __init__(self):
+            super().__init__()
+            self.form_depth = 0
+            self.violations = []
+
+        def handle_starttag(self, tag, attrs):
+            attr_map = dict(attrs)
+            if tag == "form":
+                self.form_depth += 1
+            if tag == "input" and attr_map.get("type") == "password":
+                if self.form_depth == 0 or not attr_map.get("autocomplete"):
+                    self.violations.append((attr_map.get("id"), self.form_depth, attr_map.get("autocomplete")))
+
+        def handle_endtag(self, tag):
+            if tag == "form" and self.form_depth > 0:
+                self.form_depth -= 1
+
+    auditor = _PasswordAudit()
+    auditor.feed(html)
+    assert auditor.violations == [], f"Password inputs missing form/autocomplete: {auditor.violations}"
+
+    # #18c: GitHub PAT checkbox copy accurately matches sessionStorage
+    assert "Save token in browser (localStorage)" not in html
+    assert "Save token for this browser session (sessionStorage)" in html
+
+    # #18d: CSP tightened (no cdn.tailwindcss.com / no wide-open http: https: connect-src), plus favicon/robots & static caching
+    assert os.path.isfile(favicon_svg_path)
+    fav_resp = asyncio.run(serve_favicon())
+    assert fav_resp.status_code == 200
+    robots_body = asyncio.run(serve_robots())
+    assert "Disallow: /api/" in (robots_body if isinstance(robots_body, str) else robots_body.body.decode())
+
+    async def _ok_next(_req):
+        return Response(content=b"ok", status_code=200)
+
+    static_req = Request({"type": "http", "method": "GET", "path": "/static/tailwind.min.css", "headers": [], "query_string": b"", "scheme": "https"})
+    static_resp = asyncio.run(add_security_headers(static_req, _ok_next))
+    csp = static_resp.headers.get("Content-Security-Policy", "")
+    assert "https://cdn.tailwindcss.com" not in csp
+    assert "connect-src 'self' http: https:;" not in csp
+    assert "max-age=3600" in static_resp.headers.get("Cache-Control", "")
+
+
 if __name__ == "__main__":
     print("=" * 50)
     print(" ShieldCI Production Security Hardening Test Suite ")

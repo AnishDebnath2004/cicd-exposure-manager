@@ -9,6 +9,8 @@
     content="Audit any Repository, live Website, or Database at any time. Unified posture defense against CI/CD risks, secret leaks, SSL flaws, web exposures, and database vulnerabilities." />
   <meta name="repository" content="https://github.com/AnishDebnath2004/cicd-exposure-manager" />
   <link rel="source" href="https://github.com/AnishDebnath2004/cicd-exposure-manager" />
+  <link rel="icon" type="image/svg+xml" href="/static/favicon.svg" />
+  <link rel="alternate icon" href="/favicon.ico" />
 
   <script src="/static/head-init.js"></script>
 
@@ -19,9 +21,8 @@
     href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap"
     rel="stylesheet">
 
-  <!-- Tailwind CSS & FontAwesome & Chart.js -->
-  <script src="https://cdn.tailwindcss.com"></script>
-  <script src="/static/tailwind-config.js"></script>
+  <!-- Precompiled Tailwind CSS & FontAwesome & Chart.js -->
+  <link rel="stylesheet" href="/static/tailwind.min.css" />
   <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
   <script src="/static/qrcode.min.js"></script>
   <script src="/static/qrcode-fallback.js"></script>
@@ -2545,7 +2546,7 @@ python -m app.cli db postgresql://readonly:pass@db.internal:5432/app</code></pre
               <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label class="block text-xs font-semibold text-slate-300 mb-1">Email Address</label>
-                  <input id="userLoginEmail" type="email" required placeholder="you@company.com"
+                  <input id="userLoginEmail" type="email" required placeholder="you@company.com" autocomplete="username"
                     class="w-full bg-surface-900 border border-slate-700/80 rounded-xl px-3.5 py-2 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-indigo-500 font-mono" />
                 </div>
                 <div>
@@ -2557,7 +2558,7 @@ python -m app.cli db postgresql://readonly:pass@db.internal:5432/app</code></pre
                       <i class="fa-solid fa-key text-[10px]"></i> Forgot password?
                     </button>
                   </div>
-                  <input id="userLoginPassword" type="password" required placeholder="••••••••"
+                  <input id="userLoginPassword" type="password" required placeholder="••••••••" autocomplete="current-password"
                     class="w-full bg-surface-900 border border-slate-700/80 rounded-xl px-3.5 py-2 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-indigo-500 font-mono" />
                 </div>
               </div>
@@ -2579,19 +2580,19 @@ python -m app.cli db postgresql://readonly:pass@db.internal:5432/app</code></pre
               <div class="grid grid-cols-1 sm:grid-cols-4 gap-3">
                 <div>
                   <label class="block text-xs font-semibold text-slate-300 mb-1">Full Name</label>
-                  <input id="userSignupName" type="text" placeholder="Jane Doe"
+                  <input id="userSignupName" type="text" placeholder="Jane Doe" autocomplete="name"
                     class="w-full bg-surface-900 border border-slate-700/80 rounded-xl px-3.5 py-2 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-indigo-500 font-sans" />
                 </div>
                 <div>
                   <label class="block text-xs font-semibold text-slate-300 mb-1">Email Address <span
                       class="text-rose-400">*</span></label>
-                  <input id="userSignupEmail" type="email" required placeholder="jane@company.com"
+                  <input id="userSignupEmail" type="email" required placeholder="jane@company.com" autocomplete="username"
                     class="w-full bg-surface-900 border border-slate-700/80 rounded-xl px-3.5 py-2 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-indigo-500 font-mono" />
                 </div>
                 <div>
                   <label class="block text-xs font-semibold text-slate-300 mb-1">Password <span
                       class="text-rose-400">*</span> (min 8 chars)</label>
-                  <input id="userSignupPassword" type="password" required minlength="8" placeholder="••••••••"
+                  <input id="userSignupPassword" type="password" required minlength="8" placeholder="••••••••" autocomplete="new-password"
                     class="w-full bg-surface-900 border border-slate-700/80 rounded-xl px-3.5 py-2 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-indigo-500 font-mono" />
                 </div>
                 <div>
@@ -2641,12 +2642,13 @@ python -m app.cli db postgresql://readonly:pass@db.internal:5432/app</code></pre
             </div>
 
             <form id="userPortalPasswordForm" data-sc-submit="h_63" class="space-y-4">
+              <input type="text" autocomplete="username" class="hidden" aria-hidden="true" tabindex="-1" value="">
               <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
                   <label class="block text-xs font-semibold text-slate-300 mb-1">Current Password <span
                       class="text-rose-400">*</span></label>
                   <div class="relative">
-                    <input type="password" id="userPortalCurrentPw" required placeholder="••••••••"
+                    <input type="password" id="userPortalCurrentPw" required placeholder="••••••••" autocomplete="current-password"
                       class="w-full bg-surface-900 border border-slate-700/80 rounded-xl px-3.5 py-2 text-xs text-white focus:outline-none focus:border-indigo-500 font-mono pr-9">
                     <button type="button"
                       data-sc-click="h_64"
@@ -2659,7 +2661,7 @@ python -m app.cli db postgresql://readonly:pass@db.internal:5432/app</code></pre
                   <label class="block text-xs font-semibold text-slate-300 mb-1">New Password (min 8 chars) <span
                       class="text-rose-400">*</span></label>
                   <div class="relative">
-                    <input type="password" id="userPortalNewPw" required minlength="8" placeholder="••••••••"
+                    <input type="password" id="userPortalNewPw" required minlength="8" placeholder="••••••••" autocomplete="new-password"
                       class="w-full bg-surface-900 border border-slate-700/80 rounded-xl px-3.5 py-2 text-xs text-white focus:outline-none focus:border-indigo-500 font-mono pr-9">
                     <button type="button" data-sc-click="h_65"
                       class="absolute right-2.5 top-2 text-slate-400 hover:text-slate-200 text-xs">
@@ -2671,7 +2673,7 @@ python -m app.cli db postgresql://readonly:pass@db.internal:5432/app</code></pre
                   <label class="block text-xs font-semibold text-slate-300 mb-1">Confirm New Password <span
                       class="text-rose-400">*</span></label>
                   <div class="relative">
-                    <input type="password" id="userPortalConfirmPw" required minlength="8" placeholder="••••••••"
+                    <input type="password" id="userPortalConfirmPw" required minlength="8" placeholder="••••••••" autocomplete="new-password"
                       class="w-full bg-surface-900 border border-slate-700/80 rounded-xl px-3.5 py-2 text-xs text-white focus:outline-none focus:border-indigo-500 font-mono pr-9">
                     <button type="button"
                       data-sc-click="h_66"
@@ -3506,7 +3508,7 @@ python -m app.cli db postgresql://readonly:pass@db.internal:5432/app</code></pre
                 <span class="flex items-center gap-1.5"><i class="fa-solid fa-envelope text-amber-400"></i>
                   Administrator Email Address</span>
               </label>
-              <input id="adminInlineEmail" type="email" placeholder="admin@shieldci.io" required autocomplete="email"
+              <input id="adminInlineEmail" type="email" placeholder="admin@shieldci.io" required autocomplete="username"
                 class="w-full bg-surface-900 border border-slate-700/80 rounded-xl px-3.5 py-2.5 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-amber-500 font-mono" />
             </div>
 
@@ -3563,7 +3565,7 @@ python -m app.cli db postgresql://readonly:pass@db.internal:5432/app</code></pre
                 <i class="fa-solid fa-user text-amber-400"></i> Full Name <span
                   class="text-[10px] text-slate-500 font-normal">(Optional)</span>
               </label>
-              <input id="adminInlineSignupName" type="text" placeholder="Lead Security Admin"
+              <input id="adminInlineSignupName" type="text" placeholder="Lead Security Admin" autocomplete="name"
                 class="w-full bg-surface-900 border border-slate-700/80 rounded-xl px-3.5 py-2.5 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-amber-500 font-sans" />
             </div>
 
@@ -3573,7 +3575,7 @@ python -m app.cli db postgresql://readonly:pass@db.internal:5432/app</code></pre
                   class="text-rose-400">*</span>
               </label>
               <input id="adminInlineSignupEmail" type="email" required placeholder="admin@shieldci.io"
-                autocomplete="email"
+                autocomplete="username"
                 class="w-full bg-surface-900 border border-slate-700/80 rounded-xl px-3.5 py-2.5 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-amber-500 font-mono" />
             </div>
 
@@ -3582,7 +3584,7 @@ python -m app.cli db postgresql://readonly:pass@db.internal:5432/app</code></pre
                 <i class="fa-solid fa-building text-amber-400"></i> Organization <span
                   class="text-[10px] text-slate-500 font-normal">(Optional)</span>
               </label>
-              <input id="adminInlineSignupOrg" type="text" placeholder="Security Operations Center"
+              <input id="adminInlineSignupOrg" type="text" placeholder="Security Operations Center" autocomplete="organization"
                 class="w-full bg-surface-900 border border-slate-700/80 rounded-xl px-3.5 py-2.5 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-amber-500 font-sans" />
             </div>
 
@@ -4475,11 +4477,12 @@ python -m app.cli db postgresql://readonly:pass@db.internal:5432/app</code></pre
                     <h3 class="text-base font-bold text-white flex items-center gap-2">
                       <i class="fa-solid fa-key text-indigo-400"></i> Account Password
                     </h3>
-                    <div class="space-y-4">
+                    <form id="settingsPasswordForm" data-sc-submit="h_137" class="space-y-4">
+                      <input type="text" autocomplete="username" class="hidden" aria-hidden="true" tabindex="-1" value="">
                       <div>
-                        <label class="block text-xs font-semibold text-slate-300 mb-1">Current Password</label>
+                        <label for="settingsCurrentPassword" class="block text-xs font-semibold text-slate-300 mb-1">Current Password</label>
                         <div class="relative">
-                          <input type="password" id="settingsCurrentPassword"
+                          <input type="password" id="settingsCurrentPassword" autocomplete="current-password"
                             class="w-full bg-surface-950 border border-slate-700 rounded-xl px-4 py-2.5 pr-10 text-xs text-white focus:outline-none focus:border-indigo-500">
                           <button type="button"
                             data-sc-click="h_135"
@@ -4489,10 +4492,10 @@ python -m app.cli db postgresql://readonly:pass@db.internal:5432/app</code></pre
                         </div>
                       </div>
                       <div>
-                        <label class="block text-xs font-semibold text-slate-300 mb-1">New Password (min 8
+                        <label for="settingsNewPassword" class="block text-xs font-semibold text-slate-300 mb-1">New Password (min 8
                           chars)</label>
                         <div class="relative">
-                          <input type="password" id="settingsNewPassword"
+                          <input type="password" id="settingsNewPassword" autocomplete="new-password"
                             class="w-full bg-surface-950 border border-slate-700 rounded-xl px-4 py-2.5 pr-10 text-xs text-white focus:outline-none focus:border-indigo-500">
                           <button type="button" data-sc-click="h_136"
                             class="absolute right-3 top-2.5 text-slate-400 hover:text-slate-200 text-xs">
@@ -4500,11 +4503,11 @@ python -m app.cli db postgresql://readonly:pass@db.internal:5432/app</code></pre
                           </button>
                         </div>
                       </div>
-                      <button data-sc-click="h_137" id="changePasswordBtn"
+                      <button type="submit" id="changePasswordBtn"
                         class="px-4 py-2 bg-surface-850 hover:bg-surface-800 border border-slate-700 text-slate-200 hover:text-white rounded-xl text-xs font-bold transition flex items-center gap-2">
                         <i class="fa-solid fa-lock"></i> Change Password
                       </button>
-                    </div>
+                    </form>
                   </div>
                 </div>
 
@@ -5414,7 +5417,7 @@ jobs:
           <label class="block text-xs font-semibold text-slate-300 mb-1.5 flex items-center gap-1.5">
             <i class="fa-solid fa-envelope text-indigo-400"></i> Email Address
           </label>
-          <input id="loginEmail" type="email" required placeholder="you@company.com" autocomplete="email"
+          <input id="loginEmail" type="email" required placeholder="you@company.com" autocomplete="username"
             class="w-full bg-surface-900 border border-slate-700/80 rounded-xl pl-3.5 pr-4 py-2.5 text-sm text-slate-100 placeholder-slate-500 focus:outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 transition-all font-mono" />
         </div>
 
@@ -5515,7 +5518,7 @@ jobs:
           <label class="block text-xs font-semibold text-slate-300 mb-1.5 flex items-center gap-1.5">
             <i class="fa-solid fa-envelope text-indigo-400"></i> Email Address <span class="text-rose-400">*</span>
           </label>
-          <input id="signupEmail" type="email" required placeholder="alex@company.com" autocomplete="email"
+          <input id="signupEmail" type="email" required placeholder="alex@company.com" autocomplete="username"
             class="w-full bg-surface-900 border border-slate-700/80 rounded-xl pl-3.5 pr-4 py-2.5 text-sm text-slate-100 placeholder-slate-500 focus:outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 transition-all font-mono" />
         </div>
 
@@ -5524,7 +5527,7 @@ jobs:
             <i class="fa-solid fa-building text-indigo-400"></i> Organization / Team <span
               class="text-[10px] text-slate-500 font-normal">(Optional)</span>
           </label>
-          <input id="signupOrg" type="text" placeholder="DevSecOps Engineering"
+          <input id="signupOrg" type="text" placeholder="DevSecOps Engineering" autocomplete="organization"
             class="w-full bg-surface-900 border border-slate-700/80 rounded-xl pl-3.5 pr-4 py-2.5 text-sm text-slate-100 placeholder-slate-500 focus:outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 transition-all" />
         </div>
 
@@ -5612,6 +5615,7 @@ jobs:
 
         <!-- STEP 2: Verify Code & Set New Password -->
         <form id="forgotStep2" data-sc-submit="h_160" class="hidden space-y-4">
+          <input type="text" autocomplete="username" class="hidden" aria-hidden="true" tabindex="-1" value="">
           <!-- Confirmed Target Info & Verification Box -->
           <div
             class="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-xs flex flex-col gap-2">
@@ -5643,7 +5647,7 @@ jobs:
                 Verification Code <span class="text-rose-400">*</span></span>
               <span class="text-[10px] text-slate-400">Check code above</span>
             </label>
-            <input id="forgotCode" type="text" required maxlength="12" placeholder="123456"
+            <input id="forgotCode" type="text" required maxlength="12" placeholder="123456" autocomplete="one-time-code"
               class="w-full bg-surface-900 border border-slate-700/80 rounded-xl px-3.5 py-2.5 text-center text-lg text-amber-300 placeholder-slate-600 focus:outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 font-mono tracking-widest uppercase transition-all" />
           </div>
 
@@ -5689,7 +5693,7 @@ jobs:
                 2FA Authenticator or Recovery Code</span>
               <span class="text-[10px] text-amber-400">MFA Required</span>
             </label>
-            <input id="forgotMfaCode" type="text" placeholder="6-digit code or ABCD-EF23"
+            <input id="forgotMfaCode" type="text" placeholder="6-digit code or ABCD-EF23" autocomplete="one-time-code"
               class="w-full bg-surface-900 border border-amber-500/50 rounded-xl px-3.5 py-2.5 text-sm text-slate-100 placeholder-slate-500 focus:outline-none focus:border-amber-400 font-mono tracking-wider" />
           </div>
 
@@ -5828,33 +5832,35 @@ jobs:
             </span>
           </div>
 
-          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-            <div>
-              <label class="block text-slate-400 mb-1">Target Repository (owner/repo)</label>
-              <input type="text" id="aiFixPrRepo" placeholder="owner/repo or https://github.com/owner/repo"
-                class="w-full px-3 py-2 rounded-lg bg-surface-950 border border-slate-700 text-slate-200 font-mono focus:border-indigo-500 focus:outline-none">
-              <span id="aiFixRepoHelper" class="text-[10px] text-slate-400 font-mono mt-1 block">Specify owner + repo:
-                <span class="text-indigo-300">your-username/repo-name</span></span>
+          <form id="aiFixPrForm" data-sc-submit="h_169" class="space-y-3">
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+              <div>
+                <label for="aiFixPrRepo" class="block text-slate-400 mb-1">Target Repository (owner/repo)</label>
+                <input type="text" id="aiFixPrRepo" placeholder="owner/repo or https://github.com/owner/repo" autocomplete="off"
+                  class="w-full px-3 py-2 rounded-lg bg-surface-950 border border-slate-700 text-slate-200 font-mono focus:border-indigo-500 focus:outline-none">
+                <span id="aiFixRepoHelper" class="text-[10px] text-slate-400 font-mono mt-1 block">Specify owner + repo:
+                  <span class="text-indigo-300">your-username/repo-name</span></span>
+              </div>
+              <div>
+                <label for="aiFixPrToken" class="block text-slate-400 mb-1">GitHub Personal Access Token (PAT)</label>
+                <input type="password" id="aiFixPrToken" placeholder="ghp_xxxxxxxxxxxxxxxxxxxx (repo scope)" autocomplete="off"
+                  class="w-full px-3 py-2 rounded-lg bg-surface-950 border border-slate-700 text-slate-200 font-mono focus:border-indigo-500 focus:outline-none">
+              </div>
             </div>
-            <div>
-              <label class="block text-slate-400 mb-1">GitHub Personal Access Token (PAT)</label>
-              <input type="password" id="aiFixPrToken" placeholder="ghp_xxxxxxxxxxxxxxxxxxxx (repo scope)"
-                class="w-full px-3 py-2 rounded-lg bg-surface-950 border border-slate-700 text-slate-200 font-mono focus:border-indigo-500 focus:outline-none">
-            </div>
-          </div>
 
-          <div class="flex items-center justify-between pt-2">
-            <label class="inline-flex items-center gap-2 text-xs text-slate-400 cursor-pointer">
-              <input type="checkbox" id="aiFixSaveToken"
-                class="rounded bg-surface-950 border-slate-700 text-indigo-600 focus:ring-0">
-              <span>Save token in browser (localStorage)</span>
-            </label>
-            <button id="btnCreateGitHubPR" data-sc-click="h_169"
-              class="px-5 py-2 rounded-xl text-xs font-bold text-white bg-gradient-to-r from-indigo-600 via-indigo-500 to-purple-600 hover:from-indigo-500 hover:to-purple-500 shadow-lg shadow-indigo-600/30 border border-indigo-400/40 transition-all flex items-center gap-2 cursor-pointer">
-              <i class="fa-solid fa-code-pull-request text-amber-300"></i>
-              <span>Push Branch &amp; Open Pull Request</span>
-            </button>
-          </div>
+            <div class="flex items-center justify-between pt-2">
+              <label class="inline-flex items-center gap-2 text-xs text-slate-400 cursor-pointer">
+                <input type="checkbox" id="aiFixSaveToken"
+                  class="rounded bg-surface-950 border-slate-700 text-indigo-600 focus:ring-0">
+                <span>Save token for this browser session (sessionStorage)</span>
+              </label>
+              <button type="submit" id="btnCreateGitHubPR"
+                class="px-5 py-2 rounded-xl text-xs font-bold text-white bg-gradient-to-r from-indigo-600 via-indigo-500 to-purple-600 hover:from-indigo-500 hover:to-purple-500 shadow-lg shadow-indigo-600/30 border border-indigo-400/40 transition-all flex items-center gap-2 cursor-pointer">
+                <i class="fa-solid fa-code-pull-request text-amber-300"></i>
+                <span>Push Branch &amp; Open Pull Request</span>
+              </button>
+            </div>
+          </form>
 
           <!-- Safety & Hosting Deployment Advisory -->
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1 text-[11px]">
@@ -5949,30 +5955,30 @@ jobs:
           </p>
         </div>
 
-        <div class="space-y-3 text-xs">
+        <form id="batchFixPrForm" data-sc-submit="h_171" class="space-y-3 text-xs">
           <div>
-            <label class="block text-slate-400 mb-1">Target Repository (owner/repo)</label>
-            <input type="text" id="batchFixPrRepo" placeholder="owner/repo or https://github.com/owner/repo"
+            <label for="batchFixPrRepo" class="block text-slate-400 mb-1">Target Repository (owner/repo)</label>
+            <input type="text" id="batchFixPrRepo" placeholder="owner/repo or https://github.com/owner/repo" autocomplete="off"
               class="w-full px-3 py-2 rounded-lg bg-surface-950 border border-slate-700 text-slate-200 font-mono focus:border-emerald-500 focus:outline-none">
           </div>
           <div>
-            <label class="block text-slate-400 mb-1">GitHub Personal Access Token (PAT with repo scope)</label>
-            <input type="password" id="batchFixPrToken" placeholder="ghp_xxxxxxxxxxxxxxxxxxxx"
+            <label for="batchFixPrToken" class="block text-slate-400 mb-1">GitHub Personal Access Token (PAT with repo scope)</label>
+            <input type="password" id="batchFixPrToken" placeholder="ghp_xxxxxxxxxxxxxxxxxxxx" autocomplete="off"
               class="w-full px-3 py-2 rounded-lg bg-surface-950 border border-slate-700 text-slate-200 font-mono focus:border-emerald-500 focus:outline-none">
           </div>
           <div class="flex items-center justify-between pt-1">
             <label class="inline-flex items-center gap-2 text-xs text-slate-400 cursor-pointer">
               <input type="checkbox" id="batchFixSaveToken"
                 class="rounded bg-surface-950 border-slate-700 text-emerald-600 focus:ring-0">
-              <span>Save token in browser</span>
+              <span>Save token for this browser session (sessionStorage)</span>
             </label>
-            <button id="btnSubmitBatchPR" data-sc-click="h_171"
+            <button type="submit" id="btnSubmitBatchPR"
               class="px-5 py-2 rounded-xl text-xs font-bold text-white bg-gradient-to-r from-emerald-600 via-teal-600 to-emerald-700 hover:from-emerald-500 hover:to-teal-500 shadow-lg shadow-emerald-600/30 border border-emerald-400/40 transition-all flex items-center gap-2 cursor-pointer">
               <i class="fa-solid fa-code-pull-request text-amber-300"></i>
               <span>Create Branch &amp; Open Consolidated PR</span>
             </button>
           </div>
-        </div>
+        </form>
 
         <!-- Result -->
         <div id="batchFixPrResult"
@@ -6123,19 +6129,19 @@ jobs:
 
         <div>
           <label class="block text-xs font-semibold text-slate-300 mb-1.5">Full Name</label>
-          <input id="adminNewFullName" type="text" placeholder="John Doe" required
+          <input id="adminNewFullName" type="text" placeholder="John Doe" required autocomplete="name"
             class="w-full bg-surface-900 border border-slate-700 rounded-xl px-3.5 py-2.5 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-amber-500 font-sans" />
         </div>
 
         <div>
           <label class="block text-xs font-semibold text-slate-300 mb-1.5">Email Address</label>
-          <input id="adminNewEmail" type="email" placeholder="colleague@domain.com" required
+          <input id="adminNewEmail" type="email" placeholder="colleague@domain.com" required autocomplete="username"
             class="w-full bg-surface-900 border border-slate-700 rounded-xl px-3.5 py-2.5 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-amber-500 font-mono" />
         </div>
 
         <div>
           <label class="block text-xs font-semibold text-slate-300 mb-1.5">Organization / Department (Optional)</label>
-          <input id="adminNewOrg" type="text" placeholder="DevOps / Security"
+          <input id="adminNewOrg" type="text" placeholder="DevOps / Security" autocomplete="organization"
             class="w-full bg-surface-900 border border-slate-700 rounded-xl px-3.5 py-2.5 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-amber-500 font-sans" />
         </div>
 
@@ -6182,7 +6188,7 @@ jobs:
 
         <div>
           <label class="block text-xs font-semibold text-slate-300 mb-1.5">Password</label>
-          <input id="adminNewPassword" type="password" minlength="8" placeholder="Minimum 8 characters..." required
+          <input id="adminNewPassword" type="password" minlength="8" placeholder="Minimum 8 characters..." required autocomplete="new-password"
             class="w-full bg-surface-900 border border-slate-700 rounded-xl px-3.5 py-2.5 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-amber-500 font-mono" />
           <p class="text-[10px] text-slate-500 mt-1">Temporary password. User can change it under Settings anytime.</p>
         </div>
@@ -6314,6 +6320,7 @@ jobs:
       <!-- Modal Body -->
       <form id="userPasswordModalForm" data-sc-submit="h_183"
         class="p-6 space-y-4 bg-surface-950/95 relative z-10">
+        <input type="text" autocomplete="username" class="hidden" aria-hidden="true" tabindex="-1" value="">
         <div id="userPasswordModalAlert"
           class="hidden p-3 rounded-xl text-xs flex items-start gap-2 bg-rose-500/10 text-rose-300 border border-rose-500/30">
           <i class="fa-solid fa-circle-exclamation mt-0.5 text-rose-400"></i>
@@ -6692,6 +6699,7 @@ jobs:
       </div>
 
       <form data-sc-submit="h_197" class="p-6 space-y-4 bg-surface-950/95 relative z-10">
+        <input type="text" autocomplete="username" class="hidden" aria-hidden="true" tabindex="-1" value="">
         <div id="adminMfaDisableAlert"
           class="hidden p-3 rounded-xl text-xs bg-rose-500/10 text-rose-300 border border-rose-500/30 font-medium">
         </div>

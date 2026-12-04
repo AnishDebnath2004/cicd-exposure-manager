@@ -742,13 +742,14 @@ shieldci_audit:
 
             setProgress('40%', `<i class="fa-brands fa-git-alt fa-fade"></i> Shallow cloning remote Git repository...`);
 
+            const isLocalSample = url === './sample_vulnerable_repo' || url === 'sample_vulnerable_repo';
             response = await fetch('/api/scan', {
               method: 'POST',
               headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
               body: JSON.stringify({
                 target: url,
-                repo_url: url,
-                branch: branch,
+                repo_url: isLocalSample ? null : url,
+                branch: isLocalSample ? null : branch,
                 target_type: 'repository',
                 fail_on_severity: failSeverity,
                 max_allowed_pes: maxPes
@@ -1871,7 +1872,8 @@ shieldci_audit:
       showToast("Unified patch copied to clipboard!", "success");
     }
 
-    async function submitAIFixGitHubPR() {
+    async function submitAIFixGitHubPR(event) {
+      if (event && event.preventDefault) event.preventDefault();
       if (!activeFixResponse) {
         showToast("No active remediation patch available to submit.", "error");
         return;
@@ -1995,7 +1997,8 @@ shieldci_audit:
       document.getElementById('batchFixModal').classList.add('hidden');
     }
 
-    async function submitBatchAIFixGitHubPR() {
+    async function submitBatchAIFixGitHubPR(event) {
+      if (event && event.preventDefault) event.preventDefault();
       if (!currentScanData || !currentScanData.findings || currentScanData.findings.length === 0) {
         showToast("No active scan findings available to remediate.", "error");
         return;
@@ -2014,6 +2017,8 @@ shieldci_audit:
       }
       if (saveToken) {
         sessionStorage.setItem('shieldci_github_session', token);
+      } else {
+        sessionStorage.removeItem('shieldci_github_session');
       }
 
       const btn = document.getElementById('btnSubmitBatchPR');
@@ -4029,7 +4034,8 @@ shieldci_audit:
       }
     }
 
-    async function changePasswordSettings() {
+    async function changePasswordSettings(event) {
+      if (event && event.preventDefault) event.preventDefault();
       const current_password = document.getElementById('settingsCurrentPassword')?.value || '';
       const new_password = document.getElementById('settingsNewPassword')?.value || '';
       const btn = document.getElementById('changePasswordBtn');
@@ -6280,15 +6286,28 @@ const SC_HANDLERS = {
   h_134: function(event) { updateProfileSettings() },
   h_135: function(event) { toggleSettingsPassword('settingsCurrentPassword', 'eyeIconCurrentPw') },
   h_136: function(event) { toggleSettingsPassword('settingsNewPassword', 'eyeIconNewPw') },
-  h_137: function(event) { changePasswordSettings() },
+  h_137: function(event) { changePasswordSettings(event) },
   h_138: function(event) { copyApiToken() },
   h_139: function(event) { setEnterpriseDefaultTheme() },
   h_140: function(event) { toggleAmbientGlow(this.checked) },
   h_141: function(event) { toggleHighContrast(this.checked) },
   h_142: function(event) { loadAdminMfa() },
   h_143: function(event) { saveAdminMfaPolicy() },
-  h_144: function(event) { switchNavTab('domain1'); document.getElementById('targetInput').value = './sample_vulnerable_repo'; executeScan(); },
-  h_145: function(event) { switchNavTab('domain2'); document.getElementById('webTargetInput').value = 'https://example.com'; executeScan(); },
+  h_144: function(event) {
+    switchNavTab('domain1');
+    setRepoSubmode('git');
+    const urlEl = document.getElementById('gitRepoUrl');
+    if (urlEl) urlEl.value = './sample_vulnerable_repo';
+    const branchEl = document.getElementById('gitBranch');
+    if (branchEl) branchEl.value = '';
+    executeDomainScan('repository');
+  },
+  h_145: function(event) {
+    switchNavTab('domain2');
+    const webEl = document.getElementById('webTargetUrl');
+    if (webEl) webEl.value = 'https://example.com';
+    executeDomainScan('website');
+  },
   h_146: function(event) { closeAuthModal() },
   h_147: function(event) { switchAuthTab('login') },
   h_148: function(event) { switchAuthTab('admin') },
@@ -6312,9 +6331,9 @@ const SC_HANDLERS = {
   h_166: function(event) { copyModalPatch() },
   h_167: function(event) { closeAIFixModal() },
   h_168: function(event) { copyAIFixPatch() },
-  h_169: function(event) { submitAIFixGitHubPR() },
+  h_169: function(event) { submitAIFixGitHubPR(event) },
   h_170: function(event) { closeBatchFixModal() },
-  h_171: function(event) { submitBatchAIFixGitHubPR() },
+  h_171: function(event) { submitBatchAIFixGitHubPR(event) },
   h_172: function(event) { toggleCopilotDrawer() },
   h_173: function(event) { sendCopilotPreset('What is our blast radius?') },
   h_174: function(event) { sendCopilotPreset('Explain toxic combination #1') },

@@ -420,17 +420,28 @@ async def add_security_headers(request: Request, call_next):
     response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
     response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
 
-    # Strict Content Security Policy (all JS externalized via /static/*.js + event delegation)
+    # Strict Content Security Policy (all JS & Tailwind CSS precompiled statically + event delegation)
     csp_policy = (
         "default-src 'self'; "
-        "script-src 'self' https://cdn.tailwindcss.com https://cdn.jsdelivr.net https://cdnjs.cloudflare.com; "
+        "script-src 'self' https://cdn.jsdelivr.net https://cdnjs.cloudflare.com; "
         "style-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com https://fonts.googleapis.com; "
         "font-src 'self' https://cdnjs.cloudflare.com https://fonts.gstatic.com data:; "
         "img-src 'self' data: https:; "
-        "connect-src 'self' http: https:; "
+        "connect-src 'self' https://cdn.jsdelivr.net https://cdnjs.cloudflare.com; "
         "frame-ancestors 'none';"
     )
     response.headers["Content-Security-Policy"] = csp_policy
+
+    # Edge & browser caching for static assets (avoids repeated serverless misses on immutable/static bundles)
+    req_path = request.url.path or ""
+    if response.status_code < 400 and (
+        req_path.startswith("/static/")
+        or req_path in ("/favicon.ico", "/robots.txt", "/qrcode.min.js")
+    ):
+        response.headers.setdefault(
+            "Cache-Control",
+            "public, max-age=3600, s-maxage=86400, stale-while-revalidate=604800",
+        )
 
     # Strict-Transport-Security when HTTPS
     if request.url.scheme == "https" or request.headers.get("X-Forwarded-Proto") == "https":
@@ -490,6 +501,22 @@ async def serve_qrcode_js():
     if os.path.isfile(js_path):
         return FileResponse(js_path, media_type="application/javascript")
     return Response(status_code=404)
+
+
+@app.get("/favicon.ico")
+async def serve_favicon():
+    ico_path = os.path.join(STATIC_DIR, "favicon.ico")
+    if os.path.isfile(ico_path):
+        return FileResponse(ico_path, media_type="image/x-icon")
+    svg_path = os.path.join(STATIC_DIR, "favicon.svg")
+    if os.path.isfile(svg_path):
+        return FileResponse(svg_path, media_type="image/svg+xml")
+    return Response(status_code=204)
+
+
+@app.get("/robots.txt", response_class=PlainTextResponse)
+async def serve_robots():
+    return "User-agent: *\nAllow: /\nDisallow: /api/\n"
 
 
 @app.get("/", response_class=HTMLResponse)
