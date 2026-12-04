@@ -166,9 +166,6 @@ class AutoDiscoveryEngine:
         except Exception:
             pass
 
-        if not discovered_repo and "cicd-exposure-manager" in clean_host:
-            discovered_repo = "https://github.com/AnishDebnath2004/cicd-exposure-manager"
-
         return AutoDiscoveryResult(
             discovered_web_targets=sorted(web_targets),
             discovered_db_targets=sorted(db_targets),

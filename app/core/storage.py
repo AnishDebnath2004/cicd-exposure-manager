@@ -24,6 +24,31 @@ from app.models.auth_schemas import UserResponse
 
 logger = logging.getLogger("shieldci.storage")
 
+
+def _row_to_scheduled_scan(row: Any) -> ScheduledScan:
+    """Converts a SQLite Row or PostgreSQL dict row into a ScheduledScan."""
+    r = dict(row)
+    return ScheduledScan(
+        id=r["id"],
+        target=r["target"],
+        source_type=r["source_type"],
+        target_type=r.get("target_type") or TargetCategory.REPOSITORY,
+        branch=r.get("branch"),
+        interval_minutes=r["interval_minutes"],
+        fail_on_severity=r.get("fail_on_severity") or SeverityLevel.HIGH,
+        max_allowed_pes=r["max_allowed_pes"] if r.get("max_allowed_pes") is not None else 60.0,
+        enabled=bool(r["enabled"]),
+        user_email=r.get("user_email"),
+        created_at=datetime.fromisoformat(r["created_at"]) if isinstance(r["created_at"], str) else r["created_at"],
+        last_run_at=(
+            datetime.fromisoformat(r["last_run_at"]) if isinstance(r.get("last_run_at"), str) else r.get("last_run_at")
+        ),
+        last_scan_id=r.get("last_scan_id"),
+        last_pes=r.get("last_pes"),
+        last_grade=r.get("last_grade"),
+        last_status=r.get("last_status"),
+    )
+
 # PostgreSQL Driver Resolution (Supports psycopg 3 with connection pool and psycopg2)
 _HAS_PSYCOPG = False
 _HAS_PSYCOPG_POOL = False
@@ -371,6 +396,8 @@ class SQLiteStorageAdapter:
             target_type=target_type, # type: ignore
             branch=branch,
             interval_minutes=interval_minutes,
+            fail_on_severity=fail_on_severity, # type: ignore
+            max_allowed_pes=max_allowed_pes,
             enabled=True,
             user_email=user_email,
             created_at=datetime.fromisoformat(created_at)
@@ -384,25 +411,7 @@ class SQLiteStorageAdapter:
             else:
                 cursor.execute("SELECT * FROM schedules ORDER BY created_at DESC")
             rows = cursor.fetchall()
-            return [
-                ScheduledScan(
-                    id=r["id"],
-                    target=r["target"],
-                    source_type=r["source_type"],
-                    target_type=r["target_type"] if "target_type" in r.keys() else TargetCategory.REPOSITORY,
-                    branch=r["branch"],
-                    interval_minutes=r["interval_minutes"],
-                    enabled=bool(r["enabled"]),
-                    user_email=r["user_email"] if "user_email" in r.keys() else None,
-                    created_at=datetime.fromisoformat(r["created_at"]),
-                    last_run_at=datetime.fromisoformat(r["last_run_at"]) if r["last_run_at"] else None,
-                    last_scan_id=r["last_scan_id"],
-                    last_pes=r["last_pes"],
-                    last_grade=r["last_grade"],
-                    last_status=r["last_status"]
-                )
-                for r in rows
-            ]
+            return [_row_to_scheduled_scan(r) for r in rows]
 
     def check_and_increment_guest_quota(self, client_ip: str, limit: int = 5) -> Tuple[bool, int, int]:
         now = datetime.utcnow()
@@ -1403,6 +1412,8 @@ class PostgresStorageAdapter:
             target_type=target_type, # type: ignore
             branch=branch,
             interval_minutes=interval_minutes,
+            fail_on_severity=fail_on_severity, # type: ignore
+            max_allowed_pes=max_allowed_pes,
             enabled=True,
             user_email=user_email,
             created_at=datetime.fromisoformat(created_at)
@@ -1416,25 +1427,7 @@ class PostgresStorageAdapter:
                 else:
                     cursor.execute("SELECT * FROM schedules ORDER BY created_at DESC")
                 rows = cursor.fetchall()
-                return [
-                    ScheduledScan(
-                        id=r["id"],
-                        target=r["target"],
-                        source_type=r["source_type"],
-                        target_type=r["target_type"] if "target_type" in r else TargetCategory.REPOSITORY,
-                        branch=r["branch"],
-                        interval_minutes=r["interval_minutes"],
-                        enabled=bool(r["enabled"]),
-                        user_email=r["user_email"] if "user_email" in r else None,
-                        created_at=datetime.fromisoformat(r["created_at"]),
-                        last_run_at=datetime.fromisoformat(r["last_run_at"]) if r["last_run_at"] else None,
-                        last_scan_id=r["last_scan_id"],
-                        last_pes=r["last_pes"],
-                        last_grade=r["last_grade"],
-                        last_status=r["last_status"]
-                    )
-                    for r in rows
-                ]
+                return [_row_to_scheduled_scan(r) for r in rows]
 
     def check_and_increment_guest_quota(self, client_ip: str, limit: int = 5) -> Tuple[bool, int, int]:
         now = datetime.utcnow()

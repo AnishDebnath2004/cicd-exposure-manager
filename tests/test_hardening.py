@@ -669,6 +669,232 @@ def test_high_security_flaws_remediated(monkeypatch):
             conn.commit()
 
 
+def test_zip_archive_security_limits(tmp_path):
+    """#13: Verifies extract_zip_archive blocks symlinks, path traversal, and decompression bombs."""
+    import stat
+    import zipfile
+    import pytest
+    from app.core.repo_fetcher import RepoFetcher
+
+    # 1. Symlink entry rejection
+    sym_zip = tmp_path / "symlink.zip"
+    with zipfile.ZipFile(sym_zip, "w") as zf:
+        zinfo = zipfile.ZipInfo("evil_symlink")
+        zinfo.external_attr = (stat.S_IFLNK | 0o777) << 16
+        zf.writestr(zinfo, b"/etc/passwd")
+
+    with pytest.raises(ValueError, match="symlink"):
+        RepoFetcher.extract_zip_archive(str(sym_zip), dest_dir=str(tmp_path / "out_sym"))
+
+    # 2. Path traversal entry rejection
+    trav_zip = tmp_path / "traversal.zip"
+    with zipfile.ZipFile(trav_zip, "w") as zf:
+        zf.writestr("../escape.txt", b"pwned")
+
+    with pytest.raises(ValueError):
+        RepoFetcher.extract_zip_archive(str(trav_zip), dest_dir=str(tmp_path / "out_trav"))
+
+    # 3. High compression-ratio decompression bomb (> 100x over > 10MB actual streamed bytes)
+    bomb_zip = tmp_path / "bomb.zip"
+    with zipfile.ZipFile(bomb_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("zeros.bin", b"\x00" * (12 * 1024 * 1024))
+
+    bomb_out = tmp_path / "out_bomb"
+    with pytest.raises(ValueError, match="compression ratio|decompression|bomb|exceeds"):
+        RepoFetcher.extract_zip_archive(str(bomb_zip), dest_dir=str(bomb_out))
+    assert not bomb_out.exists() or not any(bomb_out.iterdir())
+
+
+def test_scheduler_ownership_threshold_propagation_and_cron_tick(monkeypatch):
+    """#14: Verifies scheduled scans propagate owner/thresholds and cron endpoints validate auth."""
+    import uuid
+    import pytest
+    from unittest.mock import MagicMock
+    from datetime import datetime
+    from fastapi import HTTPException
+    from app.core.scheduler import scheduler
+    from app.core.storage import storage
+    from app.models.schemas import (
+        ScanResult, ScanSummary, SeverityLevel, TargetCategory, SourceType
+    )
+    from app.models.auth_schemas import UserResponse
+    from app.config import settings
+    from app.main import trigger_schedule_tick, vercel_cron_schedules, health_check
+
+    owner_email = f"sched-owner-{uuid.uuid4().hex[:8]}@example.com"
+    sched = scheduler.create_schedule(
+        target="./sample_vulnerable_repo",
+        target_type=TargetCategory.REPOSITORY,
+        interval_minutes=30,
+        fail_on_severity=SeverityLevel.CRITICAL,
+        max_allowed_pes=15.0,
+        user_email=owner_email,
+    )
+    captured = {}
+
+    def _fake_run_scan(req):
+        captured["req"] = req
+        return ScanResult(
+            scan_id=f"sched_{uuid.uuid4().hex[:8]}",
+            target_path=req.target_path or req.target or "./sample_vulnerable_repo",
+            repo_name="sample_vulnerable_repo",
+            source_type=SourceType.LOCAL,
+            target_type=TargetCategory.REPOSITORY,
+            timestamp=datetime.utcnow(),
+            summary=ScanSummary(
+                total_findings=0,
+                pipeline_exposure_score=0.0,
+                risk_grade="A+",
+                policy_passed=True,
+                scan_duration_seconds=0.1,
+                scanned_files_count=1,
+            ),
+            findings=[],
+            toxic_combinations=[],
+        )
+
+    orig_orch = scheduler.orchestrator
+    mock_orch = MagicMock()
+    mock_orch.run_scan.side_effect = _fake_run_scan
+    scheduler.set_orchestrator(mock_orch)
+    try:
+        scheduler.run_scheduled_job(sched.id)
+        assert "req" in captured
+        assert captured["req"].user_email == owner_email
+        assert captured["req"].fail_on_severity == SeverityLevel.CRITICAL
+        assert captured["req"].max_allowed_pes == 15.0
+    finally:
+        scheduler.set_orchestrator(orig_orch)
+        scheduler.delete_schedule(sched.id)
+
+    # Cron endpoint authorization checks
+    monkeypatch.setenv("CRON_SECRET", "super-secret-cron-token")
+    tick_spy = MagicMock()
+    monkeypatch.setattr(scheduler, "_check_and_run_schedules", tick_spy)
+
+    # Unauthenticated -> 401
+    with pytest.raises(HTTPException) as exc_unauth:
+        asyncio.run(trigger_schedule_tick(authorization=None, current_user=None))
+    assert exc_unauth.value.status_code == 401
+
+    # Wrong bearer token -> 401
+    with pytest.raises(HTTPException) as exc_wrong:
+        asyncio.run(vercel_cron_schedules(authorization="Bearer wrong-token", current_user=None))
+    assert exc_wrong.value.status_code == 401
+
+    # Non-admin developer user -> 403
+    dev_user = UserResponse(
+        id="dev-cron-1",
+        email="dev-cron@example.com",
+        role="developer",
+        mfa_enabled=True,
+        created_at="2026-01-01T00:00:00Z",
+    )
+    with pytest.raises(HTTPException) as exc_dev:
+        asyncio.run(trigger_schedule_tick(authorization=None, current_user=dev_user))
+    assert exc_dev.value.status_code == 403
+
+    # Valid CRON_SECRET Bearer token -> 200 & executes tick
+    res_post = asyncio.run(trigger_schedule_tick(authorization="Bearer super-secret-cron-token", current_user=None))
+    res_get = asyncio.run(vercel_cron_schedules(authorization="Bearer super-secret-cron-token", current_user=None))
+    assert res_post["status"] == "completed" and res_post["triggered_by"] == "cron"
+    assert res_get["status"] == "completed" and res_get["triggered_by"] == "cron"
+    assert tick_spy.call_count == 2
+
+    # Valid admin user -> 200 & executes tick
+    admin_user = UserResponse(
+        id="adm-cron-1",
+        email="admin-cron@example.com",
+        role="admin",
+        mfa_enabled=True,
+        created_at="2026-01-01T00:00:00Z",
+    )
+    res_adm = asyncio.run(trigger_schedule_tick(authorization=None, current_user=admin_user))
+    assert res_adm["triggered_by"] == "admin"
+    assert tick_spy.call_count == 3
+
+    # Health check scheduler_mode field reflects IS_SERVERLESS
+    monkeypatch.setattr(settings, "IS_SERVERLESS", True)
+    health_serverless = asyncio.run(health_check())
+    assert health_serverless["scheduler_mode"] == "cron"
+
+    monkeypatch.setattr(settings, "IS_SERVERLESS", False)
+    health_local = asyncio.run(health_check())
+    assert health_local["scheduler_mode"] == "background_thread"
+
+
+def test_production_cors_and_error_redaction(monkeypatch):
+    """#15: Verifies non-wildcard production CORS defaults and internal error detail redaction."""
+    from app.config import settings
+    from app.main import _resolve_cors_policy, _safe_error_detail
+
+    # Production / Vercel default CORS never uses wildcard '*'
+    monkeypatch.delenv("SHIELDCI_CORS_ORIGINS", raising=False)
+    monkeypatch.setenv("VERCEL", "1")
+    monkeypatch.setenv("VERCEL_URL", "preview-branch.vercel.app")
+    monkeypatch.setattr(settings, "APP_ENV", "production")
+    monkeypatch.setattr(settings, "IS_SERVERLESS", True)
+
+    origins, creds = _resolve_cors_policy()
+    assert "*" not in origins
+    assert "https://cicd-exposure-manager.vercel.app" in origins
+    assert "https://preview-branch.vercel.app" in origins
+    assert creds is True
+
+    # Explicit CSV origin override works
+    monkeypatch.setenv("SHIELDCI_CORS_ORIGINS", "https://sec.example.com, https://app.example.com")
+    origins_custom, creds_custom = _resolve_cors_policy()
+    assert origins_custom == ["https://sec.example.com", "https://app.example.com"]
+    assert creds_custom is True
+
+    # Production error detail redacts sensitive exception text
+    monkeypatch.setattr(settings, "DEBUG", False)
+    msg_prod = _safe_error_detail("Scan Error", RuntimeError("psycopg2://user:SecretPass123@db.internal/prod"))
+    assert "SecretPass123" not in msg_prod
+    assert "Internal server error" in msg_prod
+
+    # Debug mode preserves diagnostic message
+    monkeypatch.setattr(settings, "DEBUG", True)
+    msg_dev = _safe_error_detail("Scan Error", RuntimeError("debug diagnostic detail"))
+    assert "debug diagnostic detail" in msg_dev
+
+
+def test_honest_self_scanning_and_no_hardcoded_discovery(monkeypatch):
+    """#16: Verifies WebsiteScanner does not spoof self-target health and AutoDiscovery drops hardcoded fallback."""
+    import requests
+    from unittest.mock import MagicMock
+    from app.scanners.web_scanner import WebsiteScanner
+    from app.core.auto_discovery import AutoDiscoveryEngine
+
+    # Simulate timeout/network failure when scanning ShieldCI's own domain (avoid real ISP DNS/NAT64 variance)
+    monkeypatch.setattr("app.core.security.validate_safe_url", lambda *a, **kw: (True, "ok"))
+    monkeypatch.setattr(
+        requests.Session,
+        "get",
+        MagicMock(side_effect=requests.RequestException("Simulated timeout")),
+    )
+    monkeypatch.setattr(
+        requests,
+        "get",
+        MagicMock(side_effect=requests.RequestException("Simulated timeout")),
+    )
+
+    scanner = WebsiteScanner()
+    findings, metadata = scanner.scan("https://cicd-exposure-manager.vercel.app")
+    assert metadata.get("server") != "ShieldCI-Hardened"
+    assert metadata.get("status_code") != 200
+    assert metadata.get("error") is not None
+    assert any("Reachability" in f.title for f in findings)
+
+    # Unrelated host whose hostname merely contains 'cicd-exposure-manager' must NOT resolve to hardcoded repo
+    fake_resp = MagicMock(status_code=200, text="<html><head><title>Unrelated Fork</title></head><body>Hello</body></html>", headers={})
+    monkeypatch.setattr(requests, "get", MagicMock(return_value=fake_resp))
+    monkeypatch.setattr(requests.Session, "get", MagicMock(return_value=fake_resp))
+
+    discovery = AutoDiscoveryEngine().discover_from_url("https://my-cicd-exposure-manager-fork.example.com", timeout=0.5)
+    assert discovery.discovered_repo_url is None
+
+
 if __name__ == "__main__":
     print("=" * 50)
     print(" ShieldCI Production Security Hardening Test Suite ")

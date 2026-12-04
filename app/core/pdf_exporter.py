@@ -16,6 +16,7 @@ import textwrap
 import types
 from datetime import datetime
 from typing import List, Optional, Tuple
+from xml.sax.saxutils import escape as _xml_escape
 
 # Ensure compatibility in environments where PIL's compiled C-extension (_imaging)
 # is blocked by OS Application Control / AppLocker policies
@@ -122,6 +123,13 @@ def get_severity_colors(severity_str: str) -> Tuple[colors.HexColor, colors.HexC
         return colors.HexColor("#DBEAFE"), colors.HexColor("#1D4ED8")  # blue
     else:
         return colors.HexColor("#DCFCE7"), colors.HexColor("#15803D")  # green
+
+
+def _esc(val: object) -> str:
+    """Escapes arbitrary text for safe interpolation into ReportLab XML Paragraph markup."""
+    if val is None:
+        return ""
+    return _xml_escape(str(val), {"'": "&#39;", '"': "&quot;"})
 
 
 def wrap_code_text(text: str, max_width: int = 70, max_lines: int = 18) -> str:
@@ -314,15 +322,15 @@ def generate_pdf_report(scan: ScanResult) -> bytes:
     meta_data = [
         [
             Paragraph("<b>Target Asset:</b>", body_style),
-            Paragraph(target_display_name, body_bold),
+            Paragraph(_esc(target_display_name), body_bold),
             Paragraph("<b>Asset Category:</b>", body_style),
-            Paragraph(f"<font color='#4338CA'><b>{target_type_label}</b></font>", body_style),
+            Paragraph(f"<font color='#4338CA'><b>{_esc(target_type_label)}</b></font>", body_style),
         ],
         [
             Paragraph("<b>Target Location:</b>", body_style),
-            Paragraph(f"<font size='8' color='#0369A1'><code>{target_location}</code></font>", body_style),
+            Paragraph(f"<font size='8' color='#0369A1'><code>{_esc(target_location)}</code></font>", body_style),
             Paragraph("<b>Ingestion Source:</b>", body_style),
-            Paragraph(source_type_label, body_style),
+            Paragraph(_esc(source_type_label), body_style),
         ],
         [
             Paragraph("<b>Scan Duration:</b>", body_style),
@@ -383,7 +391,7 @@ def generate_pdf_report(scan: ScanResult) -> bytes:
             ),
             Paragraph(
                 f"<font size='7.5' color='#64748B'>BENCHMARK RISK GRADE</font><br/>"
-                f"<font size='22' color='#0F172A'><b>Grade {grade}</b></font><br/>"
+                f"<font size='22' color='#0F172A'><b>Grade {_esc(grade)}</b></font><br/>"
                 f"<font size='7.5' color='#64748B'>Tri-Vector Industry Benchmark</font>",
                 body_style,
             ),
@@ -514,18 +522,18 @@ def generate_pdf_report(scan: ScanResult) -> bytes:
         elements.append(Spacer(1, 4))
 
         for tc in scan.toxic_combinations:
-            tc_chain_str = " &rarr; ".join(tc.exploit_chain)
+            tc_chain_str = " &rarr; ".join(_esc(step) for step in (tc.exploit_chain or []))
             tc_data = [
                 [
-                    Paragraph(f"<b>[TOXIC CHAIN] {tc.title}</b>", body_bold),
-                    Paragraph(f"<font color='#991B1B'><b>Likelihood: {tc.likelihood}</b></font>", body_style),
+                    Paragraph(f"<b>[TOXIC CHAIN] {_esc(tc.title)}</b>", body_bold),
+                    Paragraph(f"<font color='#991B1B'><b>Likelihood: {_esc(tc.likelihood)}</b></font>", body_style),
                 ],
                 [
                     Paragraph(f"<b>Exploit Sequence:</b> {tc_chain_str}", body_style),
-                    Paragraph(f"<b>Blast Radius:</b> {tc.impact}", body_style),
+                    Paragraph(f"<b>Blast Radius:</b> {_esc(tc.impact)}", body_style),
                 ],
                 [
-                    Paragraph(f"<b>Remediation:</b> {tc.remediation_advice}", body_style),
+                    Paragraph(f"<b>Remediation:</b> {_esc(tc.remediation_advice)}", body_style),
                     Paragraph("<b>Self-Healing:</b> Supported", body_style),
                 ],
             ]
@@ -633,10 +641,10 @@ def generate_pdf_report(scan: ScanResult) -> bytes:
 
             catalog_rows.append([
                 Paragraph(str(i), body_style),
-                Paragraph(f"<font color='{fg_c.hexval()}'><b>{sev_str}</b></font>", body_bold),
-                Paragraph(cat_str, body_muted),
-                Paragraph(f.title, body_style),
-                Paragraph(f"<font size='7' color='#0369A1'><code>{loc_short}</code></font>", body_style),
+                Paragraph(f"<font color='{fg_c.hexval()}'><b>{_esc(sev_str)}</b></font>", body_bold),
+                Paragraph(_esc(cat_str), body_muted),
+                Paragraph(_esc(f.title), body_style),
+                Paragraph(f"<font size='7' color='#0369A1'><code>{_esc(loc_short)}</code></font>", body_style),
                 Paragraph(auto_fix_label, body_style),
             ])
 
@@ -719,9 +727,9 @@ def generate_pdf_report(scan: ScanResult) -> bytes:
                 # Finding Title Bar
                 f_head_data = [
                     [
-                        Paragraph(f"<b>#{finding_counter}. {finding.title}</b>", h3_style),
+                        Paragraph(f"<b>#{finding_counter}. {_esc(finding.title)}</b>", h3_style),
                         Paragraph(
-                            f"<font color='{fg_c.hexval()}'><b>[{sev_str}]</b></font>",
+                            f"<font color='{fg_c.hexval()}'><b>[{_esc(sev_str)}]</b></font>",
                             body_bold,
                         ),
                     ]
@@ -745,13 +753,13 @@ def generate_pdf_report(scan: ScanResult) -> bytes:
                 f_props = [
                     [
                         Paragraph("<b>Category:</b>", body_style),
-                        Paragraph(f"{cat_str}{cve_part}{cvss_part}", body_style),
+                        Paragraph(f"{_esc(cat_str)}{_esc(cve_part)}{_esc(cvss_part)}", body_style),
                         Paragraph("<b>Remediation Mode:</b>", body_style),
                         Paragraph(fixable_label, body_style),
                     ],
                     [
                         Paragraph("<b>Location:</b>", body_style),
-                        Paragraph(f"<font color='#0369A1'><code>{loc_str}</code></font>", body_style),
+                        Paragraph(f"<font color='#0369A1'><code>{_esc(loc_str)}</code></font>", body_style),
                         Paragraph("<b>Status:</b>", body_style),
                         Paragraph("<font color='#DC2626'><b>UNRESOLVED</b></font>", body_style),
                     ],
@@ -775,11 +783,11 @@ def generate_pdf_report(scan: ScanResult) -> bytes:
                 f_desc_data = [
                     [
                         Paragraph("<b>Description:</b>", body_bold),
-                        Paragraph(finding.description or "No description provided.", body_style),
+                        Paragraph(_esc(finding.description or "No description provided."), body_style),
                     ],
                     [
                         Paragraph("<b>Remediation:</b>", body_bold),
-                        Paragraph(finding.remediation_advice or "Follow standard security hardening guidelines.", body_style),
+                        Paragraph(_esc(finding.remediation_advice or "Follow standard security hardening guidelines."), body_style),
                     ],
                 ]
 

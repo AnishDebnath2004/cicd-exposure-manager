@@ -156,3 +156,59 @@ def test_pdf_export_api_endpoints(sample_scan):
     assert resp_alias.status_code == 200
     assert resp_alias.media_type == "application/pdf"
     assert resp_alias.body.startswith(b"%PDF-")
+
+
+def test_pdf_exporter_escapes_xml_special_characters():
+    """Verifies ReportLab Paragraph inputs with <, >, & and URL query strings do not raise SAXParseException."""
+    summary = ScanSummary(
+        total_findings=1,
+        critical_count=1,
+        high_count=0,
+        medium_count=0,
+        low_count=0,
+        info_count=0,
+        pipeline_exposure_score=85.0,
+        risk_grade="F",
+        policy_passed=False,
+        scan_duration_seconds=1.1,
+        scanned_files_count=5,
+    )
+    finding = Finding(
+        id="FINDING-XML-1",
+        category=FindingCategory.PIPELINE_MISCONFIG,
+        severity=SeverityLevel.CRITICAL,
+        title="<script>alert('xss')</script> & Parameter Injection",
+        description="Input 'x < 5 & y > 2' reaches https://target.example.com/api?a=1&b=2&tag=<raw>.",
+        file_path="src/routes/search?a=1&b=<2>.py",
+        line_number=42,
+        remediation_advice="Encode <, >, & entities & sanitize query parameters like ?next=<url>&mode=1.",
+    )
+    toxic = ToxicCombination(
+        id="TOXIC-XML-1",
+        title="<XSS> & Token Theft Chain",
+        severity=SeverityLevel.CRITICAL,
+        likelihood="High <Confirmed & Exploitable>",
+        exploit_chain=[
+            "Inject <script>payload</script> & steal cookie",
+            "Call https://target.example.com/callback?token=1&role=<admin>",
+        ],
+        impact="Account takeover via <script> & unescaped metadata.",
+        remediation_advice="Escape all <, >, and & characters before rendering.",
+    )
+    scan = ScanResult(
+        scan_id="test_xml_escape_001",
+        target_path="https://app.example.com/login?a=1&b=2&redirect=<home>",
+        repo_name="Org <Dev & SecOps>",
+        repo_url="https://github.com/org/repo?ref=main&tab=<code_view>",
+        branch="feat/<fix>&test",
+        source_type=SourceType.WEB,
+        target_type=TargetCategory.WEBSITE,
+        timestamp=datetime.utcnow(),
+        summary=summary,
+        findings=[finding],
+        toxic_combinations=[toxic],
+    )
+    pdf_bytes = storage.export_pdf(scan)
+    assert isinstance(pdf_bytes, bytes)
+    assert len(pdf_bytes) > 1000
+    assert pdf_bytes.startswith(b"%PDF-")

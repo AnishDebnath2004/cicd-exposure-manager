@@ -187,6 +187,8 @@ class ScheduledScan(BaseModel):
     target_type: TargetCategory = TargetCategory.REPOSITORY
     branch: Optional[str] = None
     interval_minutes: int = 60
+    fail_on_severity: SeverityLevel = SeverityLevel.HIGH
+    max_allowed_pes: float = 60.0
     enabled: bool = True
     user_email: Optional[str] = None
     created_at: datetime = Field(default_factory=datetime.utcnow)

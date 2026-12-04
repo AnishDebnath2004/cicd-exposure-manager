@@ -87,7 +87,10 @@ class ScanScheduler:
             target=target,
             target_type=target_type,
             target_path=target,
-            branch=matched.branch
+            branch=matched.branch,
+            fail_on_severity=matched.fail_on_severity,
+            max_allowed_pes=matched.max_allowed_pes,
+            user_email=matched.user_email
         )
 
         try:

@@ -368,27 +368,54 @@ class RepoFetcher:
         MAX_RATIO = 100
 
         dest_dir_real = os.path.realpath(dest_dir)
-        total_uncompressed = 0
+        actual_total_bytes = 0
+        CHUNK_SIZE = 64 * 1024
 
-        with zipfile.ZipFile(zip_path, "r") as zf:
-            infolist = zf.infolist()
-            if len(infolist) > MAX_FILE_COUNT:
-                raise ValueError(f"ZIP contains too many entries ({len(infolist)} > {MAX_FILE_COUNT})")
+        try:
+            with zipfile.ZipFile(zip_path, "r") as zf:
+                infolist = zf.infolist()
+                if len(infolist) > MAX_FILE_COUNT:
+                    raise ValueError(f"ZIP contains too many entries ({len(infolist)} > {MAX_FILE_COUNT})")
 
-            for info in infolist:
-                total_uncompressed += info.file_size
-                if total_uncompressed > MAX_UNCOMPRESSED_BYTES:
-                    raise ValueError(f"ZIP uncompressed payload exceeds limit of {MAX_UNCOMPRESSED_BYTES // (1024 * 1024)}MB")
+                for info in infolist:
+                    # Reject symlinks inside archives
+                    mode = (info.external_attr >> 16) & 0o170000
+                    if mode == stat.S_IFLNK:
+                        raise ValueError(f"Symlink entries are not permitted in ZIP archive: {info.filename}")
 
-                if info.compress_size > 0 and (info.file_size / info.compress_size) > MAX_RATIO and info.file_size > 1024 * 1024:
-                    raise ValueError(f"Suspicious zip compression ratio detected for {info.filename}")
+                    # Strict Zip Slip protection using canonical realpath check
+                    target_path = os.path.realpath(os.path.join(dest_dir_real, info.filename))
+                    if os.path.commonpath([dest_dir_real, target_path]) != dest_dir_real:
+                        raise ValueError(f"Illegal path traversal detected in ZIP: {info.filename}")
 
-                # Strict Zip Slip protection using canonical realpath check
-                target_path = os.path.realpath(os.path.join(dest_dir_real, info.filename))
-                if os.path.commonpath([dest_dir_real, target_path]) != dest_dir_real:
-                    raise ValueError(f"Illegal path traversal detected in ZIP: {info.filename}")
+                    if info.is_dir():
+                        os.makedirs(target_path, exist_ok=True)
+                        continue
 
-            zf.extractall(dest_dir_real)
+                    os.makedirs(os.path.dirname(target_path), exist_ok=True)
+                    entry_bytes = 0
+                    with zf.open(info, "r") as src, open(target_path, "wb") as dst:
+                        while True:
+                            chunk = src.read(CHUNK_SIZE)
+                            if not chunk:
+                                break
+                            chunk_len = len(chunk)
+                            entry_bytes += chunk_len
+                            actual_total_bytes += chunk_len
+                            if actual_total_bytes > MAX_UNCOMPRESSED_BYTES:
+                                raise ValueError(
+                                    f"ZIP uncompressed payload exceeds limit of {MAX_UNCOMPRESSED_BYTES // (1024 * 1024)}MB"
+                                )
+                            if (
+                                info.compress_size > 0
+                                and entry_bytes > 1024 * 1024
+                                and (entry_bytes / info.compress_size) > MAX_RATIO
+                            ):
+                                raise ValueError(f"Suspicious zip compression ratio detected for {info.filename}")
+                            dst.write(chunk)
+        except Exception:
+            cls.safe_cleanup(dest_dir_real)
+            raise
 
         # Check if zip unpacked into a single parent root directory (e.g. repo-main/)
         entries = os.listdir(dest_dir_real)

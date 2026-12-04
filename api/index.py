@@ -22,7 +22,12 @@ except Exception:
     err_tb = traceback.format_exc()
     print("CRITICAL STARTUP ERROR IN VERCEL SERVERLESS FUNCTION:\n", err_tb, file=sys.stderr)
 
-    is_dev = os.getenv("APP_ENV", "production").lower() in ("development", "dev", "local") or os.getenv("DEBUG", "").lower() in ("true", "1")
+    is_serverless = bool(os.getenv("VERCEL") or os.getenv("AWS_LAMBDA_FUNCTION_NAME") or os.getenv("LAMBDA_TASK_ROOT"))
+    is_dev = (
+        not is_serverless
+        and os.getenv("APP_ENV", "production").lower() in ("development", "dev", "local")
+        and os.getenv("DEBUG", "").lower() in ("true", "1")
+    )
     detail_html = (
         f"<pre style='background:#1e293b;color:#fca5a5;padding:1.5rem;border-radius:0.75rem;overflow:auto;font-size:13px;line-height:1.5;'>{err_tb}</pre>"
         if is_dev else

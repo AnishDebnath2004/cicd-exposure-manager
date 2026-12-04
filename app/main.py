@@ -14,6 +14,7 @@ import os
 import shutil
 import smtplib
 import ssl as _ssl
+import sys
 import tempfile
 import urllib.parse
 from contextlib import asynccontextmanager
@@ -158,6 +159,14 @@ async def require_admin(current_user: UserResponse = Depends(_require_admin_role
 def _resolve_optional_user(current_user: Optional[Any]) -> Optional[UserResponse]:
     """Normalizes optional dependency argument (handles direct Python test invocations)."""
     return current_user if isinstance(current_user, UserResponse) else None
+
+
+def _safe_error_detail(prefix: str, exc: Exception) -> str:
+    """Logs full internal error details to stderr and redacts them in non-debug mode."""
+    print(f"[SHIELDCI ERROR] {prefix}: {exc}", file=sys.stderr)
+    if settings.DEBUG:
+        return f"{prefix}: {str(exc)}"
+    return f"{prefix}: Internal server error. Check server logs for details."
 
 
 def _assert_scan_access(scan: ScanResult, current_user: Optional[Any]):
@@ -429,14 +438,34 @@ async def add_security_headers(request: Request, call_next):
 
     return response
 
+def _resolve_cors_policy() -> tuple[list[str], bool]:
+    """Resolves CORS allowed origins and credentials policy without wildcard in production."""
+    cors_origins_env = os.getenv("SHIELDCI_CORS_ORIGINS", "").strip()
+    if cors_origins_env:
+        if cors_origins_env == "*":
+            return ["*"], False
+        return [o.strip() for o in cors_origins_env.split(",") if o.strip()], True
+
+    in_prod_or_serverless = (
+        settings.IS_SERVERLESS
+        or settings.APP_ENV == "production"
+        or os.getenv("APP_ENV", "").lower() == "production"
+        or os.getenv("VERCEL", "") == "1"
+    )
+    if in_prod_or_serverless:
+        origins = ["https://cicd-exposure-manager.vercel.app"]
+        vercel_url = os.getenv("VERCEL_URL", "").strip()
+        if vercel_url:
+            normalized = vercel_url if vercel_url.startswith(("http://", "https://")) else f"https://{vercel_url}"
+            if normalized not in origins:
+                origins.append(normalized)
+        return origins, True
+
+    return ["*"], False
+
+
 # Hardened CORS policy
-cors_origins_env = os.getenv("SHIELDCI_CORS_ORIGINS", "*").strip()
-if cors_origins_env == "*":
-    allow_origins = ["*"]
-    allow_credentials = False
-else:
-    allow_origins = [o.strip() for o in cors_origins_env.split(",") if o.strip()]
-    allow_credentials = True
+allow_origins, allow_credentials = _resolve_cors_policy()
 
 app.add_middleware(
     CORSMiddleware,
@@ -511,7 +540,7 @@ async def trigger_scan(
     _validate_scan_target_ssrf(target, target_type)
 
     try:
-        result = orchestrator.run_scan(request)
+        result = await asyncio.to_thread(orchestrator.run_scan, request)
         return result
     except FileNotFoundError as e:
         raise HTTPException(status_code=404, detail=str(e))
@@ -520,7 +549,7 @@ async def trigger_scan(
     except ValueError as e:
         raise HTTPException(status_code=400, detail=f"Scan Error: {str(e)}")
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Scan Error: {str(e)}")
+        raise HTTPException(status_code=500, detail=_safe_error_detail("Scan Error", e))
 
 
 @app.post("/api/scan/website", response_model=ScanResult)
@@ -557,9 +586,9 @@ async def scan_website(
             max_allowed_pes=actual_max_pes,
             user_email=user.email if user else None
         )
-        return orchestrator.run_scan(req)
+        return await asyncio.to_thread(orchestrator.run_scan, req)
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Website Scan Error: {str(e)}")
+        raise HTTPException(status_code=500, detail=_safe_error_detail("Website Scan Error", e))
 
 
 @app.post("/api/scan/database", response_model=ScanResult)
@@ -592,9 +621,9 @@ async def scan_database(
             max_allowed_pes=actual_max_pes,
             user_email=user.email if user else None
         )
-        return orchestrator.run_scan(req)
+        return await asyncio.to_thread(orchestrator.run_scan, req)
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Database Scan Error: {str(e)}")
+        raise HTTPException(status_code=500, detail=_safe_error_detail("Database Scan Error", e))
 
 
 @app.post("/api/scan/upload", response_model=ScanResult)
@@ -645,7 +674,8 @@ async def upload_and_scan(
             user_email=user.email if user else None
         )
 
-        result = orchestrator.run_scan(
+        result = await asyncio.to_thread(
+            orchestrator.run_scan,
             request=req,
             is_zip_upload=True,
             temp_zip_path=temp_zip_path
@@ -655,7 +685,7 @@ async def upload_and_scan(
     except HTTPException:
         raise
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Upload Scan Error: {str(e)}")
+        raise HTTPException(status_code=500, detail=_safe_error_detail("Upload Scan Error", e))
     finally:
         if os.path.exists(temp_zip_path):
             try:
@@ -955,7 +985,8 @@ async def create_remediation_github_pr(
     if scan and req.finding_id:
         target_finding = next((f for f in scan.findings if f.id == req.finding_id), None)
 
-    res = GitHubService.open_remediation_pr(
+    res = await asyncio.to_thread(
+        GitHubService.open_remediation_pr,
         repo_target=repo_target,
         file_path=req.file_path,
         remediated_content=req.remediated_content,
@@ -997,7 +1028,8 @@ async def create_batch_remediation_github_pr(
     if not scan.findings:
         raise HTTPException(status_code=400, detail="No findings found to remediate in this scan.")
 
-    res = GitHubService.open_batch_remediation_pr(
+    res = await asyncio.to_thread(
+        GitHubService.open_batch_remediation_pr,
         repo_target=repo_target,
         findings=scan.findings,
         github_token=req.github_token,
@@ -1055,9 +1087,11 @@ async def scan_with_triangulation(
     _validate_scan_target_ssrf(target.strip(), TargetCategory.REPOSITORY)
     request.auto_triangulate = True
     try:
-        return orchestrator.run_scan(request)
+        return await asyncio.to_thread(orchestrator.run_scan, request)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=f"Scan Error: {str(e)}")
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=_safe_error_detail("Triangulation Scan Error", e))
 
 
 # Scheduled Scans Endpoints (Restricted to Authenticated Users)
@@ -1116,8 +1150,66 @@ async def trigger_schedule_now(
     if getattr(user, "role", None) == "developer":
         enforce_developer_domain_access(user, matched.target_type)
 
-    scheduler.run_scheduled_job(schedule_id)
+    await asyncio.to_thread(scheduler.run_scheduled_job, schedule_id)
     return {"status": "triggered", "schedule_id": schedule_id}
+
+
+async def _authorize_cron_or_admin(
+    authorization: Optional[str],
+    current_user: Optional[UserResponse],
+) -> str:
+    """Authorizes external/serverless cron via Bearer CRON_SECRET or an authenticated admin."""
+    auth_header = authorization if isinstance(authorization, str) else None
+    cron_secret = os.getenv("CRON_SECRET", "").strip()
+    if cron_secret and auth_header:
+        parts = auth_header.strip().split(None, 1)
+        if len(parts) == 2 and parts[0].lower() == "bearer":
+            if hmac.compare_digest(parts[1].strip().encode("utf-8"), cron_secret.encode("utf-8")):
+                return "cron"
+
+    user = _resolve_optional_user(current_user)
+    if not user and auth_header:
+        user = await get_current_user_optional(auth_header)
+    if not user:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Valid CRON_SECRET Bearer token or administrator credentials required.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    await require_admin(user)
+    return "admin"
+
+
+async def _execute_schedule_tick(
+    authorization: Optional[str] = None,
+    current_user: Optional[UserResponse] = None,
+):
+    actor = await _authorize_cron_or_admin(authorization, current_user)
+    await asyncio.to_thread(scheduler._check_and_run_schedules)
+    return {
+        "status": "completed",
+        "triggered_by": actor,
+        "scheduler_mode": "cron" if settings.IS_SERVERLESS else "background_thread",
+        "executed_at": datetime.utcnow().isoformat() + "Z",
+    }
+
+
+@app.post("/api/schedules/tick")
+async def trigger_schedule_tick(
+    authorization: Optional[str] = Header(None),
+    current_user: Optional[UserResponse] = Depends(get_current_user_optional),
+):
+    """Evaluates and runs due scheduled scans (for serverless cron or admin triggers)."""
+    return await _execute_schedule_tick(authorization=authorization, current_user=current_user)
+
+
+@app.get("/api/cron/schedules")
+async def vercel_cron_schedules(
+    authorization: Optional[str] = Header(None),
+    current_user: Optional[UserResponse] = Depends(get_current_user_optional),
+):
+    """Vercel Cron GET hook for executing due scheduled scans in serverless mode."""
+    return await _execute_schedule_tick(authorization=authorization, current_user=current_user)
 
 
 @app.delete("/api/schedules/{schedule_id}")
@@ -2216,7 +2308,7 @@ async def github_webhook(
     )
     
     try:
-        result = orchestrator.run_scan(req)
+        result = await asyncio.to_thread(orchestrator.run_scan, req)
         return {
             "status": "completed",
             "scan_id": result.scan_id,
@@ -2224,7 +2316,7 @@ async def github_webhook(
             "pes": result.summary.pipeline_exposure_score
         }
     except Exception as e:
-        return {"status": "error", "error": str(e)}
+        return {"status": "error", "error": _safe_error_detail("Webhook Scan Error", e)}
 
 
 @app.get("/api/health")
@@ -2235,6 +2327,7 @@ async def health_check():
         "service": settings.PROJECT_NAME,
         "version": settings.VERSION,
         "environment": settings.APP_ENV,
+        "scheduler_mode": "cron" if settings.IS_SERVERLESS else "background_thread",
         "repository": "https://github.com/AnishDebnath2004/cicd-exposure-manager",
         "deployed_url": "https://cicd-exposure-manager.vercel.app",
         "database": {
