@@ -19,7 +19,7 @@ import struct
 import ipaddress
 import sys
 from urllib.parse import urlparse, urljoin
-from typing import Optional, Tuple, Dict, Any, List
+from typing import Optional, Tuple, Dict, Any, List, Union
 
 # pyrefly: ignore [missing-import]
 from fastapi import Header, HTTPException, status
@@ -208,6 +208,56 @@ def validate_safe_url(url: str, allow_private: Optional[bool] = None) -> Tuple[b
     return validate_safe_host(hostname, allow_private=allow_private, port=port)
 
 
+_NAT64_WELL_KNOWN_NET = ipaddress.IPv6Network("64:ff9b::/96")
+
+
+def _check_single_ip_safety(
+    candidate_ip: Union[ipaddress.IPv4Address, ipaddress.IPv6Address],
+    resolved_str: str,
+    allow_private: bool,
+    allow_loopback: bool,
+) -> Optional[str]:
+    if candidate_ip.is_link_local:
+        return f"Target resolves to link-local/cloud metadata IP {resolved_str} (SSRF Protection)."
+    if not allow_private and not allow_loopback and candidate_ip.is_loopback:
+        return f"Target resolves to loopback IP {resolved_str} (SSRF Protection)."
+    if not allow_private and candidate_ip.is_private and not (allow_loopback and candidate_ip.is_loopback):
+        return f"Target resolves to private network IP {resolved_str} (SSRF Protection)."
+    if candidate_ip.is_multicast or candidate_ip.is_reserved or candidate_ip.is_unspecified:
+        return f"Target resolves to non-routable IP {resolved_str} (SSRF Protection)."
+    return None
+
+
+def _validate_resolved_ip(ip_str: str, allow_private: bool, allow_loopback: bool) -> Optional[str]:
+    """
+    Validates a resolved IP address against SSRF, safely unwrapping RFC 6052 NAT64 (64:ff9b::/96),
+    IPv4-mapped (::ffff:0:0/96), 6to4, and Teredo addresses so public NAT64 destinations work
+    while smuggled private/loopback/metadata IPv4 targets remain blocked.
+    """
+    ip_obj = ipaddress.ip_address(ip_str)
+    candidates: List[Union[ipaddress.IPv4Address, ipaddress.IPv6Address]] = []
+
+    if isinstance(ip_obj, ipaddress.IPv6Address):
+        if ip_obj.ipv4_mapped is not None:
+            candidates.append(ip_obj.ipv4_mapped)
+        elif ip_obj in _NAT64_WELL_KNOWN_NET:
+            candidates.append(ipaddress.IPv4Address(int(ip_obj) & 0xFFFFFFFF))
+        else:
+            candidates.append(ip_obj)
+            if ip_obj.sixtofour is not None:
+                candidates.append(ip_obj.sixtofour)
+            if ip_obj.teredo is not None:
+                candidates.extend(ip_obj.teredo)
+    else:
+        candidates.append(ip_obj)
+
+    for cand in candidates:
+        err = _check_single_ip_safety(cand, ip_str, allow_private, allow_loopback)
+        if err:
+            return err
+    return None
+
+
 def validate_safe_host(
     hostname: str,
     allow_private: Optional[bool] = None,
@@ -224,7 +274,14 @@ def validate_safe_host(
     if not hostname or not isinstance(hostname, str):
         return False, "Target host cannot be empty."
 
-    hostname_clean = hostname.strip().lower().split(":")[0].strip("[]")
+    raw_host = hostname.strip().lower()
+    if raw_host.startswith("["):
+        hostname_clean = raw_host[1:].split("]", 1)[0]
+    elif raw_host.count(":") == 1:
+        hostname_clean = raw_host.split(":", 1)[0]
+    else:
+        hostname_clean = raw_host
+
     if not hostname_clean:
         return False, "Invalid host format."
 
@@ -250,15 +307,9 @@ def validate_safe_host(
     for entry in addr_info:
         ip_str = entry[4][0]
         try:
-            ip_obj = ipaddress.ip_address(ip_str)
-            if ip_obj.is_link_local:
-                return False, f"Target resolves to link-local/cloud metadata IP {ip_str} (SSRF Protection)."
-            if not allow_private and not allow_loopback and ip_obj.is_loopback:
-                return False, f"Target resolves to loopback IP {ip_str} (SSRF Protection)."
-            if not allow_private and ip_obj.is_private and not (allow_loopback and ip_obj.is_loopback):
-                return False, f"Target resolves to private network IP {ip_str} (SSRF Protection)."
-            if ip_obj.is_multicast or ip_obj.is_reserved or ip_obj.is_unspecified:
-                return False, f"Target resolves to non-routable IP {ip_str} (SSRF Protection)."
+            err = _validate_resolved_ip(ip_str, bool(allow_private), bool(allow_loopback))
+            if err:
+                return False, err
         except ValueError:
             return False, f"Invalid IP address resolved: {ip_str}"
 

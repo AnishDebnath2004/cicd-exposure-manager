@@ -979,6 +979,43 @@ def test_low_frontend_routing_and_ux_flaws_remediated():
     assert "max-age=3600" in static_resp.headers.get("Cache-Control", "")
 
 
+def test_ssrf_nat64_and_ipv4_mapped_ipv6(monkeypatch):
+    """Verifies NAT64 (64:ff9b::/96) public hosts work while private/metadata IPv4 smuggling stays blocked."""
+    import socket
+
+    # Direct IPv6 metadata host with brackets & port is caught accurately
+    safe, msg = validate_safe_url("http://[fd00:ec2::254]:80/latest/meta-data")
+    assert not safe and "metadata" in msg
+
+    def _mock_dns(ip_addr):
+        monkeypatch.setattr(
+            socket,
+            "getaddrinfo",
+            lambda host, port, family=0, type=0: [(socket.AF_INET6, socket.SOCK_STREAM, 6, "", (ip_addr, port or 443, 0, 0))],
+        )
+
+    # 1. Public IPv4 synthesized over DNS64/NAT64 (github.com 20.207.73.82 -> 64:ff9b::14cf:4952)
+    _mock_dns("64:ff9b::14cf:4952")
+    safe, msg = validate_safe_url("https://github.com/AnishDebnath2004/cicd-exposure-manager")
+    assert safe, f"Public NAT64 host should be allowed, got: {msg}"
+
+    # 2. NAT64 smuggling loopback, link-local metadata, or RFC1918 private IPs MUST stay blocked
+    for evil_ip in ("64:ff9b::7f00:1", "64:ff9b::a9fe:a9fe", "64:ff9b::a00:1", "64:ff9b:1::14cf:4952"):
+        _mock_dns(evil_ip)
+        safe, _ = validate_safe_url("https://rebind.example.com")
+        assert not safe, f"NAT64 smuggled/local-use IP {evil_ip} must be blocked"
+
+    # 3. IPv4-mapped IPv6 & 6to4 smuggling checks
+    _mock_dns("::ffff:93.184.216.34")
+    safe, msg = validate_safe_url("https://example.org")
+    assert safe, f"Public IPv4-mapped IPv6 should be allowed, got: {msg}"
+
+    for mapped_evil in ("::ffff:127.0.0.1", "::ffff:169.254.169.254", "::ffff:10.0.0.5", "2002:a9fe:a9fe::1", "2002:7f00:1::1"):
+        _mock_dns(mapped_evil)
+        safe, _ = validate_safe_url("https://rebind.example.com")
+        assert not safe, f"Smuggled IPv6 {mapped_evil} must be blocked"
+
+
 if __name__ == "__main__":
     print("=" * 50)
     print(" ShieldCI Production Security Hardening Test Suite ")
