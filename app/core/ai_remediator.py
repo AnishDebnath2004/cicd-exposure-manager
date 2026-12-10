@@ -29,6 +29,13 @@ class AIRemediator:
         Uses external LLM (Gemini/OpenAI) if API key is present; otherwise falls back
         to the deterministic contextual synthesis engine.
         """
+        # Deterministic path for Web HTTP security header findings (preserves vercel.json intact)
+        if finding.category == FindingCategory.WEB_EXPOSURE:
+            from app.core.remediator import AutoRemediator
+            _, headers_to_inject = AutoRemediator.resolve_missing_headers_from_findings([finding])
+            if headers_to_inject or (original_content and original_content.lstrip().startswith("{")):
+                return cls._remediate_with_contextual_engine(finding, original_content, instructions)
+
         gemini_api_key = os.getenv("GEMINI_API_KEY")
         openai_api_key = os.getenv("OPENAI_API_KEY")
 
@@ -244,6 +251,63 @@ class AIRemediator:
                 safety_notes = "Verify code changes using static type checking and unit test suite."
                 test_command = "pytest tests/"
 
+        elif finding.category == FindingCategory.WEB_EXPOSURE:
+            from app.core.remediator import AutoRemediator
+            missing_headers, headers_to_inject = AutoRemediator.resolve_missing_headers_from_findings([finding])
+            target_url_str = str(finding.file_path or "")
+            is_vercel_json = False
+            if original_content and original_content.lstrip().startswith("{"):
+                try:
+                    if isinstance(json.loads(original_content), dict):
+                        is_vercel_json = True
+                except Exception:
+                    is_vercel_json = False
+
+            if is_vercel_json and headers_to_inject:
+                file_path = "vercel.json"
+                content = original_content or ""
+                updated_vercel = AutoRemediator.merge_vercel_security_headers(content, headers_to_inject)
+                if updated_vercel:
+                    remediated_content = updated_vercel
+                    explanation = (
+                        f"Added hardened `{', '.join(headers_to_inject.keys())}` HTTP response header(s) "
+                        "to `vercel.json` catch-all header rules while keeping all existing routes and functions intact."
+                    )
+                    safety_notes = (
+                        "Zero-code-loss verified. Merge and redeploy to Vercel so edge responses include the updated header(s)."
+                    )
+                else:
+                    remediated_content = content
+                    explanation = (
+                        f"`vercel.json` already configures `{', '.join(headers_to_inject.keys())}`. "
+                        "If a live audit still reports this header missing, verify the scanned URL is your active deployment "
+                        "(not a placeholder URL) and trigger a fresh deployment."
+                    )
+                    safety_notes = "No vercel.json changes needed; confirm the deployed domain and redeploy if outdated."
+                test_command = f"curl -sI {target_url_str}" if target_url_str.startswith("http") else "git diff --check"
+            elif missing_headers:
+                content = finding.snippet or ""
+                configs = AutoRemediator.generate_web_security_configs(missing_headers)
+                remediated_content = (
+                    f"{configs.get('vercel', '')}\n\n"
+                    f"{configs.get('nginx', '')}\n\n"
+                    f"{configs.get('caddy', '')}"
+                ).strip()
+                explanation = (
+                    f"{finding.remediation_advice} Apply the generated security header configuration to your "
+                    "hosting config (`vercel.json`, Nginx, or Caddy) and redeploy."
+                )
+                safety_notes = (
+                    "Live web header findings resolve only after the updated HTTP response headers are deployed to the live endpoint."
+                )
+                test_command = f"curl -sI {target_url_str}" if target_url_str.startswith("http") else "git diff --check"
+            else:
+                content = finding.snippet or ""
+                remediated_content = finding.fix_patch or finding.remediation_advice
+                explanation = finding.remediation_advice
+                safety_notes = "Apply at your hosting provider or reverse proxy and redeploy before re-auditing."
+                test_command = f"curl -sI {target_url_str}" if target_url_str.startswith("http") else "git diff --check"
+
         else:
             remediated_content = finding.fix_patch or content
             explanation = finding.remediation_advice
@@ -257,7 +321,12 @@ class AIRemediator:
             tofile=f"b/{file_path}",
             lineterm=""
         ))
-        patch_str = "\n".join(diff) if diff else (finding.fix_patch or "# No diff generated; verify configuration manual fix")
+        if diff:
+            patch_str = "\n".join(diff)
+        elif finding.category == FindingCategory.WEB_EXPOSURE and is_vercel_json and content == remediated_content:
+            patch_str = "# No changes needed: vercel.json already configures this security header."
+        else:
+            patch_str = finding.fix_patch or "# No diff generated; verify configuration manual fix"
 
         return AIRemediationResponse(
             finding_id=finding.id,

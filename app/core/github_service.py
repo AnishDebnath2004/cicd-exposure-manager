@@ -153,71 +153,11 @@ class GitHubService:
         """
         from app.core.remediator import AutoRemediator
 
-        safe_header_defaults = {
-            "Strict-Transport-Security": "max-age=31536000; includeSubDomains; preload",
-            "X-Frame-Options": "DENY",
-            "X-Content-Type-Options": "nosniff",
-            "Referrer-Policy": "strict-origin-when-cross-origin",
-            "Permissions-Policy": "geolocation=(), microphone=(), camera=()",
-        }
-
-        missing_headers: List[str] = []
-        headers_to_inject: Dict[str, str] = {}
-        for f in non_code_findings:
-            title_l = (getattr(f, "title", "") or "").lower()
-            if "strict-transport-security" in title_l or "hsts" in title_l:
-                missing_headers.append("Strict-Transport-Security")
-                headers_to_inject["Strict-Transport-Security"] = safe_header_defaults["Strict-Transport-Security"]
-            elif "x-frame-options" in title_l or "clickjacking" in title_l:
-                missing_headers.append("X-Frame-Options")
-                headers_to_inject["X-Frame-Options"] = safe_header_defaults["X-Frame-Options"]
-            elif "x-content-type-options" in title_l or "mime-type" in title_l:
-                missing_headers.append("X-Content-Type-Options")
-                headers_to_inject["X-Content-Type-Options"] = safe_header_defaults["X-Content-Type-Options"]
-            elif "referrer-policy" in title_l:
-                missing_headers.append("Referrer-Policy")
-                headers_to_inject["Referrer-Policy"] = safe_header_defaults["Referrer-Policy"]
-            elif "permissions-policy" in title_l:
-                missing_headers.append("Permissions-Policy")
-                headers_to_inject["Permissions-Policy"] = safe_header_defaults["Permissions-Policy"]
-            elif "missing content-security-policy" in title_l:
-                missing_headers.append("Content-Security-Policy")
-                headers_to_inject["Content-Security-Policy"] = "default-src 'self'; frame-ancestors 'none';"
-
-        updated_vercel_json: Optional[str] = None
-        if existing_vercel_json and headers_to_inject:
-            try:
-                vdata = json.loads(existing_vercel_json)
-                if isinstance(vdata, dict):
-                    existing_rules = vdata.get("headers", [])
-                    if not isinstance(existing_rules, list):
-                        existing_rules = []
-
-                    catch_all_rule = next(
-                        (r for r in existing_rules if isinstance(r, dict) and r.get("source") == "/(.*)"),
-                        None
-                    )
-                    if catch_all_rule is None:
-                        catch_all_rule = {"source": "/(.*)", "headers": []}
-                        existing_rules.append(catch_all_rule)
-
-                    rule_headers = catch_all_rule.setdefault("headers", [])
-                    existing_keys = {
-                        h.get("key", "").lower()
-                        for h in rule_headers
-                        if isinstance(h, dict) and h.get("key")
-                    }
-                    added_any = False
-                    for h_key, h_val in headers_to_inject.items():
-                        if h_key.lower() not in existing_keys:
-                            rule_headers.append({"key": h_key, "value": h_val})
-                            added_any = True
-
-                    if added_any:
-                        vdata["headers"] = existing_rules
-                        updated_vercel_json = json.dumps(vdata, indent=2) + "\n"
-            except Exception:
-                updated_vercel_json = None
+        missing_headers, headers_to_inject = AutoRemediator.resolve_missing_headers_from_findings(non_code_findings)
+        updated_vercel_json = AutoRemediator.merge_vercel_security_headers(
+            existing_vercel_json or "",
+            headers_to_inject,
+        )
 
         generated_files: Dict[str, str] = {}
         unique_missing = list(dict.fromkeys(missing_headers))
@@ -314,7 +254,62 @@ class GitHubService:
             r_ref.raise_for_status()
             base_sha = r_ref.json()["object"]["sha"]
 
-            # 3. Create a unique branch name
+            # 3. Resolve target file and content BEFORE creating branch for non-code web header findings
+            from app.core.remediator import AutoRemediator
+            is_non_code = cls._is_non_code_target(file_path, finding)
+            target_repo_file = file_path
+            final_content = remediated_content
+            vercel_prefetched_sha: Optional[str] = None
+            vercel_prefetched_content: Optional[str] = None
+            is_advisory_only = False
+
+            if is_non_code:
+                header_probe = [finding] if finding is not None else [type("_HeaderFinding", (), {"title": finding_title})()]
+                missing_headers, headers_to_inject = AutoRemediator.resolve_missing_headers_from_findings(header_probe)
+                is_web_target = (
+                    (finding is not None and getattr(finding, "category", None) == FindingCategory.WEB_EXPOSURE)
+                    or (file_path or "").strip().lower().startswith(("http://", "https://"))
+                    or file_path.replace("\\", "/").lstrip("/").lower() == "vercel.json"
+                )
+                if is_web_target and headers_to_inject:
+                    vercel_prefetched_sha, vercel_prefetched_content = cls._get_repo_file(
+                        owner, repo, "vercel.json", default_branch, headers
+                    )
+                    if vercel_prefetched_content:
+                        updated_vercel = AutoRemediator.merge_vercel_security_headers(
+                            vercel_prefetched_content, headers_to_inject
+                        )
+                        if updated_vercel and updated_vercel.strip() != vercel_prefetched_content.strip():
+                            target_repo_file = "vercel.json"
+                            final_content = updated_vercel
+                        else:
+                            return GitHubPROpenResponse(
+                                success=False,
+                                message=(
+                                    f"vercel.json already configures the security header(s) for '{finding_title}'. "
+                                    "No PR was created. Verify the scanned URL is your active Vercel deployment "
+                                    "(not a placeholder URL) and redeploy if needed."
+                                )
+                            )
+
+                if target_repo_file != "vercel.json":
+                    is_advisory_only = True
+                    target_repo_file = ".shieldci/REMEDIATION_PLAN.md"
+                    suggested_block = remediated_content.strip()
+                    if not suggested_block or suggested_block.startswith("Missing:"):
+                        if missing_headers:
+                            cfgs = AutoRemediator.generate_web_security_configs(missing_headers)
+                            suggested_block = f"{cfgs.get('vercel', '')}\n\n{cfgs.get('nginx', '')}\n\n{cfgs.get('caddy', '')}".strip()
+                        else:
+                            suggested_block = (getattr(finding, "remediation_advice", None) or finding_title)
+                    final_content = (
+                        f"# ShieldCI Remediation Advisory: {finding_title}\n\n"
+                        f"- **Target:** `{file_path}`\n"
+                        f"- **Note:** Apply the configuration below to your hosting platform or reverse proxy and redeploy to clear live endpoint checks.\n\n"
+                        f"```text\n{suggested_block}\n```\n"
+                    )
+
+            # 4. Create a unique branch name
             timestamp = int(time.time())
             clean_title = re.sub(r"[^a-zA-Z0-9]+", "-", finding_title.lower()).strip("-")[:24]
             branch = branch_name or f"shieldci/fix-{clean_title}-{str(timestamp)[-5:]}"
@@ -329,34 +324,25 @@ class GitHubService:
             if r_create_ref.status_code not in (201, 422):
                 r_create_ref.raise_for_status()
 
-            # Map live URL / DB URI findings to a safe repository remediation file
-            target_repo_file = file_path
-            final_content = remediated_content
-            if cls._is_non_code_target(file_path, finding):
-                target_repo_file = ".shieldci/REMEDIATION_PLAN.md"
-                final_content = (
-                    f"# ShieldCI Remediation Advisory: {finding_title}\n\n"
-                    f"- **Target:** `{file_path}`\n"
-                    f"- **Suggested Fix / Configuration:**\n\n"
-                    f"```\n{remediated_content.strip() or finding_title}\n```\n"
+            # 5. Fetch existing file SHA and content if file exists in the repo
+            if target_repo_file == "vercel.json" and vercel_prefetched_content is not None:
+                existing_file_sha, existing_content = vercel_prefetched_sha, vercel_prefetched_content
+            else:
+                existing_file_sha, existing_content = cls._get_repo_file(
+                    owner, repo, target_repo_file, branch, headers
                 )
 
-            # 4. Fetch existing file SHA and content if file exists in the repo
-            existing_file_sha, existing_content = cls._get_repo_file(
-                owner, repo, target_repo_file, branch, headers
-            )
-
-            # 5. ZERO-CODE-LOSS GUARD & SURGICAL MERGE
+            # 6. ZERO-CODE-LOSS GUARD & SURGICAL MERGE
             from app.core.ai_remediator import AIRemediator
-            if existing_content and target_repo_file == file_path:
+            if existing_content and not is_advisory_only:
                 exist_lines = existing_content.splitlines()
-                rem_lines = remediated_content.splitlines()
+                rem_lines = final_content.splitlines()
 
                 if len(exist_lines) > 5 and len(rem_lines) < (len(exist_lines) * 0.8):
                     final_content = AIRemediator.merge_fix_into_existing(
                         existing_content=existing_content,
                         file_path=target_repo_file,
-                        remediated_content=remediated_content,
+                        remediated_content=final_content,
                         finding_title=finding_title,
                         finding=finding
                     )
@@ -373,7 +359,7 @@ class GitHubService:
                         message=f"Remediation Verification Block: Proposed fix for '{finding_title}' did not produce any line changes in {target_repo_file}. No PR was created to prevent an empty commit."
                     )
 
-            # 6. Commit remediated content to the new branch
+            # 7. Commit remediated content to the new branch
             r_put = cls._commit_repo_file(
                 owner=owner,
                 repo=repo,
@@ -386,9 +372,15 @@ class GitHubService:
             )
             r_put.raise_for_status()
 
-            # 7. Open Pull Request with deployment and environment advisory
+            # 8. Open Pull Request with deployment and environment advisory
             final_pr_title = pr_title or f"🛡️ ShieldCI Security Fix: {finding_title}"
             var_hint = "SUPABASE_KEY" if "supabase" in finding_title.lower() or "supabase" in file_path.lower() else "environment secret"
+            advisory_callout = (
+                f"> [!NOTE]\n"
+                f"> `.shieldci/REMEDIATION_PLAN.md` is an advisory configuration guide. Live web/database perimeter findings only clear after applying the configuration on your hosting platform/server and redeploying.\n"
+                if is_advisory_only
+                else f"> [!IMPORTANT]\n> If this pull request replaces a hardcoded secret with runtime lookup `{var_hint}`, ensure that this environment variable is configured in your hosting platform (e.g. Vercel dashboard / Cloud Run / GitHub Actions Secrets) before or immediately after merging to prevent authentication downtime.\n"
+            )
             final_pr_body = pr_body or (
                 f"## 🛡️ ShieldCI Autonomous Security Remediation\n\n"
                 f"### Finding Summary\n"
@@ -397,8 +389,7 @@ class GitHubService:
                 f"- **Automated Remediation Engine:** ShieldCI DevSecOps Posture Manager\n\n"
                 f"### Zero-Code-Loss Verification\n"
                 f"ShieldCI has verified that all other functions, endpoints, imports, and dependencies in `{target_repo_file}` remain 100% intact.\n\n"
-                f"> [!IMPORTANT]\n"
-                f"> If this pull request replaces a hardcoded secret with runtime lookup `{var_hint}`, ensure that this environment variable is configured in your hosting platform (e.g. Vercel dashboard / Cloud Run / GitHub Actions Secrets) before or immediately after merging to prevent authentication downtime.\n"
+                f"{advisory_callout}"
             )
 
             pulls_url = f"{cls.GITHUB_API_BASE}/repos/{owner}/{repo}/pulls"
@@ -588,6 +579,26 @@ class GitHubService:
 
                 # Commit .shieldci hardening configs / remediation plan if no repo files were modified yet
                 if remediated_files_count == 0:
+                    from app.core.remediator import AutoRemediator
+                    _, header_keys = AutoRemediator.resolve_missing_headers_from_findings(non_code_findings)
+                    only_satisfied_vercel_headers = bool(
+                        vercel_content
+                        and not updated_vercel_json
+                        and header_keys
+                        and all(
+                            AutoRemediator.resolve_missing_headers_from_findings([nf])[1]
+                            for nf in non_code_findings
+                        )
+                    )
+                    if only_satisfied_vercel_headers:
+                        return GitHubPROpenResponse(
+                            success=False,
+                            branch=branch,
+                            message=(
+                                "vercel.json already configures all detected HTTP security headers; "
+                                "no repository modifications were needed."
+                            )
+                        )
                     for rel_artifact_path, artifact_content in generated_files.items():
                         art_sha, existing_art = cls._get_repo_file(owner, repo, rel_artifact_path, branch, headers)
                         if existing_art and existing_art.strip() == artifact_content.strip():

@@ -45,6 +45,110 @@ class AutoDiscoveryEngine:
         ("mssql", 1433, "mssql"),
     ]
 
+    PLACEHOLDER_HOST_EXACT = {
+        "example.com", "example.org", "example.net",
+        "localhost.localdomain", "schema.org", "w3.org",
+    }
+
+    PLACEHOLDER_HOST_SUFFIXES = (
+        ".example.com", ".example.org", ".example.net",
+        ".example", ".test", ".invalid",
+    )
+
+    PLACEHOLDER_SUBDOMAIN_LABELS = {
+        "your-app", "your_app", "yourapp",
+        "your-site", "your_site", "yoursite",
+        "your-domain", "your_domain", "yourdomain",
+        "your-service", "your_service", "yourservice",
+        "your-api", "your_api", "yourapi",
+        "your-backend", "your_backend",
+        "your-frontend", "your_frontend",
+        "your-project", "your_project", "your-project-ref", "your_project_ref",
+        "your-url", "your_url",
+        "your-name", "your_name",
+        "your-subdomain", "your_subdomain",
+        "your-host", "your_host",
+        "your-db", "your_db",
+        "my-app", "my_app", "myapp",
+        "app-name", "app_name",
+        "project-name", "project_name",
+        "site-name", "site_name",
+        "service-name", "service_name",
+        "demo-app", "sample-app", "example-app", "test-app",
+        "placeholder", "changeme", "replace-me", "replace_me",
+        "xyzproject", "ep-cool-project-123456",
+    }
+
+    PLACEHOLDER_LABEL_RE = re.compile(
+        r"^(?:your[-_](?:app|site|domain|service|api|backend|frontend|project|url|name|repo|slug|host|subdomain)(?:[-_].*)?|"
+        r"example[-_].*|placeholder.*|sample[-_]app.*)$"
+    )
+
+    @classmethod
+    def is_placeholder_url(cls, url: str) -> bool:
+        """Returns True if a URL is a documentation/template placeholder rather than a live target."""
+        if not url or not isinstance(url, str):
+            return True
+        raw = url.strip()
+        if any(tok in raw for tok in ("<", ">", "{", "}", "[", "]", "$", "*", "%7B", "%7b", "%3C", "%3c")):
+            return True
+        if any(ign in raw.lower() for ign in ("schema.org", "w3.org", "example.com/ns", "localhost/dummy")):
+            return True
+
+        try:
+            host = (urllib.parse.urlparse(raw).hostname or "").strip().lower()
+        except Exception:
+            return True
+
+        if not host:
+            return True
+        if host in cls.PLACEHOLDER_HOST_EXACT or host.endswith(cls.PLACEHOLDER_HOST_SUFFIXES):
+            return True
+
+        first_label = host.split(".", 1)[0]
+        if first_label in cls.PLACEHOLDER_SUBDOMAIN_LABELS or cls.PLACEHOLDER_LABEL_RE.match(first_label):
+            return True
+        return False
+
+    @classmethod
+    def is_placeholder_db_uri(cls, uri: str) -> bool:
+        """Returns True if a database URI is a documentation/template placeholder."""
+        if not uri or not isinstance(uri, str):
+            return True
+        raw = uri.strip()
+        if any(tok in raw for tok in ("<", ">", "{", "}", "[", "]", "$")):
+            return True
+        try:
+            parsed = urllib.parse.urlparse(raw)
+            host = (parsed.hostname or "").strip().lower()
+        except Exception:
+            return True
+        if not host:
+            return True
+        if host in cls.PLACEHOLDER_HOST_EXACT or host.endswith(cls.PLACEHOLDER_HOST_SUFFIXES):
+            return True
+        first_label = host.split(".", 1)[0]
+        if first_label in cls.PLACEHOLDER_SUBDOMAIN_LABELS or cls.PLACEHOLDER_LABEL_RE.match(first_label):
+            return True
+        if "dpg-xxx-" in host or "c123456789" in host:
+            return True
+        return False
+
+    @staticmethod
+    def _strip_inline_env_comment(line: str) -> str:
+        """Strips unquoted trailing `# comment` fragments from an env line while preserving URL `#frag`."""
+        in_quote: Optional[str] = None
+        for idx, ch in enumerate(line):
+            if ch in ("'", '"') and (idx == 0 or line[idx - 1] != "\\"):
+                if in_quote is None:
+                    in_quote = ch
+                elif in_quote == ch:
+                    in_quote = None
+            elif ch == "#" and in_quote is None:
+                if idx == 0 or line[idx - 1].isspace():
+                    return line[:idx].strip()
+        return line.strip()
+
     SUBDOMAIN_PREFIXES = [
         "db", "database", "redis", "postgres", "postgresql", "mysql", "mongo", "mongodb", "elastic", "sql", "data"
     ]
@@ -252,7 +356,10 @@ class AutoDiscoveryEngine:
                 try:
                     with open(dpath, "r", encoding="utf-8", errors="ignore") as f:
                         text = f.read()
-                    found_urls = re.findall(r'https?://[a-zA-Z0-9_\-]+\.(?:vercel\.app|onrender\.com|fly\.dev|herokuapp\.com)', text)
+                    found_urls = [
+                        u for u in re.findall(r'https?://[a-zA-Z0-9_\-]+\.(?:vercel\.app|onrender\.com|fly\.dev|herokuapp\.com)', text)
+                        if not self.is_placeholder_url(u)
+                    ]
                     if found_urls:
                         source_files.add(os.path.normpath(dname))
                         web_targets.update(found_urls)
@@ -293,12 +400,15 @@ class AutoDiscoveryEngine:
                 except Exception:
                     pass
 
-        # Filter out obvious false positives (e.g., schemas, schema.org)
+        # Filter out obvious false positives and template/placeholder URLs
         clean_webs = [
             w for w in sorted(web_targets)
-            if not any(ign in w for ign in ("schema.org", "w3.org", "example.com/ns", "localhost/dummy"))
+            if not self.is_placeholder_url(w)
         ]
-        clean_dbs = sorted(db_targets)
+        clean_dbs = [
+            d for d in sorted(db_targets)
+            if not self.is_placeholder_db_uri(d)
+        ]
 
         return AutoDiscoveryResult(
             discovered_web_targets=clean_webs,
@@ -382,10 +492,24 @@ class AutoDiscoveryEngine:
         dbs: Set[str] = set()
         try:
             with open(file_path, "r", encoding="utf-8", errors="ignore") as f:
-                content = f.read()
+                raw_content = f.read()
 
-            dbs.update(self.DB_URI_REGEX.findall(content))
-            webs.update(self.URL_REGEX.findall(content))
+            active_lines: List[str] = []
+            for raw_line in raw_content.splitlines():
+                stripped = raw_line.strip()
+                if not stripped or stripped.startswith("#"):
+                    continue
+                cleaned_line = self._strip_inline_env_comment(stripped)
+                if cleaned_line:
+                    active_lines.append(cleaned_line)
+            content = "\n".join(active_lines)
+
+            for db_uri in self.DB_URI_REGEX.findall(content):
+                if not self.is_placeholder_db_uri(db_uri):
+                    dbs.add(db_uri)
+            for web_url in self.URL_REGEX.findall(content):
+                if not self.is_placeholder_url(web_url):
+                    webs.add(web_url)
 
             # Look for DB_HOST / DB_PORT combos
             host_m = re.search(r"(?i)(?:DB|DATABASE|POSTGRES|MYSQL)_HOST\s*=\s*['\"]?([a-zA-Z0-9.\-_]+)['\"]?", content)

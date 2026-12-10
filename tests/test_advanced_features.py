@@ -854,3 +854,213 @@ jobs:
         assert len(after.findings) == 0, f"Surviving findings after merge: {after.findings}"
         assert after.summary.pipeline_exposure_score == 0.0
         assert "A+" in after.summary.risk_grade
+
+
+def test_auto_discovery_skips_commented_and_placeholder_urls(monkeypatch, tmp_path):
+    """Verifies commented and template placeholder URLs (like your-app.vercel.app) are never live-audited."""
+    from app.core.auto_discovery import AutoDiscoveryEngine
+    from app.core.orchestrator import ExposureOrchestrator
+    from app.models.schemas import ScanRequest
+
+    repo = tmp_path / "cv_repo"
+    repo.mkdir()
+    (repo / ".env.example").write_text(
+        "# Optional comma-separated allowed CORS origins\n"
+        "# ALLOWED_ORIGINS=https://your-app.vercel.app\n"
+        "SUPABASE_URL=https://your-project-ref.supabase.co\n"
+        "# DATABASE_URL=postgresql://user:pass@your-host:5432/db\n"
+        "REAL_API=https://real-service-xyz.example-custom.invalid\n",
+        encoding="utf-8",
+    )
+    (repo / "README.md").write_text(
+        "Deploy your own instance at https://your-app.vercel.app or https://example-app.onrender.com.\n"
+        "Production mirror: https://my-real-cv-app.vercel.app\n",
+        encoding="utf-8",
+    )
+
+    disc = AutoDiscoveryEngine().discover(str(repo))
+    assert "https://your-app.vercel.app" not in disc.discovered_web_targets
+    assert "https://your-project-ref.supabase.co" not in disc.discovered_web_targets
+    assert "https://example-app.onrender.com" not in disc.discovered_web_targets
+    assert "https://my-real-cv-app.vercel.app" in disc.discovered_web_targets
+    assert disc.discovered_db_targets == []
+
+    # Ensure orchestrator only scans the real deployment URL and never touches placeholder URLs
+    scanned_urls = []
+    orch = ExposureOrchestrator()
+    monkeypatch.setattr("app.core.security.validate_safe_url", lambda u, **kw: (True, "ok"))
+    monkeypatch.setattr(orch.web_scanner, "scan", lambda u: (scanned_urls.append(u) or [], {"url": u}))
+
+    res = orch.run_scan(ScanRequest(target=str(repo)))
+    assert res.findings == []
+    assert scanned_urls == ["https://my-real-cv-app.vercel.app"]
+
+
+def test_single_ai_fix_and_pr_for_web_csp_and_existing_vercel_rules(monkeypatch, tmp_path):
+    """Verifies AI Fix & PR patches vercel.json for missing CSP and refuses redundant PRs when already configured."""
+    import base64
+    import json
+    import requests
+    from app.core.remediator import AutoRemediator
+    from app.main import generate_ai_remediation
+
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+
+    csp_finding = Finding(
+        id="f-csp-1",
+        category=FindingCategory.WEB_EXPOSURE,
+        severity=SeverityLevel.HIGH,
+        title="Missing Content-Security-Policy (CSP) Header",
+        description="No Content-Security-Policy header is configured.",
+        file_path="https://my-real-cv-app.vercel.app",
+        snippet="Missing: Content-Security-Policy",
+        remediation_advice="Implement a strict CSP restricting script-src, object-src, and frame-ancestors.",
+    )
+
+    # 1. Local vercel.json missing CSP -> AIRemediator generates real JSON diff targeting vercel.json
+    repo_dir = tmp_path / "app"
+    repo_dir.mkdir()
+    vercel_missing_csp = json.dumps({
+        "version": 2,
+        "rewrites": [{"source": "/(.*)", "destination": "/api/index.py"}],
+    }, indent=2)
+    (repo_dir / "vercel.json").write_text(vercel_missing_csp, encoding="utf-8")
+
+    scan = ScanResult(
+        scan_id="scan-web-csp-1",
+        target_path=str(repo_dir),
+        repo_name="app",
+        repo_url="https://github.com/octocat/cv-demo",
+        source_type=SourceType.LOCAL,
+        target_type=TargetCategory.REPOSITORY,
+        summary=ScanSummary(
+            total_findings=1, critical_count=0, high_count=1, medium_count=0,
+            low_count=0, info_count=0, pipeline_exposure_score=12.0,
+            risk_grade="B", policy_passed=False, scan_duration_seconds=0.2, scanned_files_count=1,
+        ),
+        findings=[csp_finding],
+    )
+    storage.save_scan(scan)
+    try:
+        # Allow tmp_path for local lookup in test
+        monkeypatch.setenv("PYTEST_CURRENT_TEST", "test_single_ai_fix")
+        ai_res = asyncio.run(generate_ai_remediation(AIRemediationRequest(scan_id=scan.scan_id, finding_id="f-csp-1")))
+        assert ai_res.file_path == "vercel.json"
+        assert "--- a/vercel.json" in ai_res.unified_patch
+        assert "Content-Security-Policy" in ai_res.remediated_code
+        parsed_rem = json.loads(ai_res.remediated_code)
+        assert parsed_rem["headers"][0]["headers"][0]["key"] == "Content-Security-Policy"
+    finally:
+        storage.delete_scan(scan.scan_id)
+
+    # 2. Without vercel.json, AIRemediator generates actionable header configs (never bare "Missing: Content-Security-Policy")
+    ai_no_vercel = AIRemediator.generate_remediation(csp_finding, original_content=None)
+    assert "Missing: Content-Security-Policy" not in ai_no_vercel.remediated_code
+    assert "Content-Security-Policy" in ai_no_vercel.remediated_code
+    assert "add_header Content-Security-Policy" in ai_no_vercel.remediated_code
+
+    # 3. GitHubService.open_remediation_pr commits vercel.json when missing CSP
+    committed = {}
+    created_refs = []
+
+    class MockResp:
+        def __init__(self, status_code, payload=None):
+            self.status_code = status_code
+            self._payload = payload or {}
+
+        def json(self):
+            return self._payload
+
+        def raise_for_status(self):
+            if self.status_code >= 400:
+                raise requests.HTTPError(f"HTTP {self.status_code}")
+
+    vercel_state = {"text": vercel_missing_csp}
+
+    def fake_get(url, headers=None, timeout=10):
+        if url.endswith("/repos/octocat/cv-demo"):
+            return MockResp(200, {"default_branch": "main"})
+        if "/git/ref/heads/main" in url:
+            return MockResp(200, {"object": {"sha": "abc123"}})
+        if "/contents/vercel.json" in url:
+            return MockResp(200, {
+                "sha": "vsha",
+                "encoding": "base64",
+                "content": base64.b64encode(vercel_state["text"].encode("utf-8")).decode("utf-8"),
+            })
+        return MockResp(404, {"message": "Not Found"})
+
+    def fake_post(url, headers=None, json=None, timeout=10):
+        if url.endswith("/git/refs"):
+            created_refs.append(json["ref"])
+            return MockResp(201, {"ref": json["ref"]})
+        if url.endswith("/pulls"):
+            return MockResp(201, {"number": 55, "html_url": "https://github.com/octocat/cv-demo/pull/55"})
+        return MockResp(400)
+
+    def fake_put(url, headers=None, json=None, timeout=10):
+        path = url.split("/contents/")[-1]
+        committed[path] = base64.b64decode(json["content"]).decode("utf-8")
+        return MockResp(200, {"commit": {"sha": "newsha"}})
+
+    monkeypatch.setattr(requests, "get", fake_get)
+    monkeypatch.setattr(requests, "post", fake_post)
+    monkeypatch.setattr(requests, "put", fake_put)
+
+    pr_res = GitHubService.open_remediation_pr(
+        repo_target="octocat/cv-demo",
+        file_path="https://my-real-cv-app.vercel.app",
+        remediated_content=ai_no_vercel.remediated_code,
+        finding_title=csp_finding.title,
+        finding_id=csp_finding.id,
+        github_token="ghp_test_token",
+        finding=csp_finding,
+    )
+    assert pr_res.success is True
+    assert "vercel.json" in committed
+    assert ".shieldci/REMEDIATION_PLAN.md" not in committed
+    assert "Content-Security-Policy" in committed["vercel.json"]
+
+    # 4. If vercel.json ALREADY configures CSP via a global rule (e.g. /((?!api/docs|docs).*)), refuse redundant PR
+    committed.clear()
+    created_refs.clear()
+    vercel_state["text"] = json.dumps({
+        "headers": [
+            {
+                "source": "/((?!api/docs|docs).*)",
+                "headers": [
+                    {"key": "Content-Security-Policy", "value": "default-src 'self'; frame-ancestors 'none';"}
+                ],
+            }
+        ]
+    })
+    assert AutoRemediator.merge_vercel_security_headers(vercel_state["text"], {"Content-Security-Policy": "x"}) is None
+
+    pr_noop = GitHubService.open_remediation_pr(
+        repo_target="octocat/cv-demo",
+        file_path="https://your-app.vercel.app",
+        remediated_content="Missing: Content-Security-Policy",
+        finding_title=csp_finding.title,
+        finding_id=csp_finding.id,
+        github_token="ghp_test_token",
+        finding=csp_finding,
+    )
+    assert pr_noop.success is False
+    assert "already configures" in pr_noop.message
+    assert created_refs == []
+    assert committed == {}
+
+    batch_noop = GitHubService.open_batch_remediation_pr(
+        repo_target="octocat/cv-demo",
+        findings=[csp_finding],
+        github_token="ghp_test_token",
+    )
+    assert batch_noop.success is False
+    assert "already configures" in batch_noop.message
+    assert committed == {}
+
+    # 5. Frontend rescan handler resets PR branch to default main branch
+    app_js = open("app/static/app.js", encoding="utf-8").read()
+    assert "function triggerRescanDefaultBranch()" in app_js
+    assert "gitBranchEl.value = '';" in app_js

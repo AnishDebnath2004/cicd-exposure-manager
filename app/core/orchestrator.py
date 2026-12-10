@@ -217,6 +217,8 @@ class ExposureOrchestrator:
             from app.core.security import validate_safe_url
             allowed_host_suffixes = (".vercel.app", ".onrender.com", ".railway.app", ".fly.dev", ".herokuapp.com", ".pages.dev")
             for web_target in auto_disc.discovered_web_targets:
+                if self.auto_discovery_engine.is_placeholder_url(web_target):
+                    continue
                 parsed_web = urllib.parse.urlparse(web_target)
                 host_lower = (parsed_web.hostname or "").lower()
                 if web_target.startswith("https://") and host_lower.endswith(allowed_host_suffixes):

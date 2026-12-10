@@ -1943,7 +1943,7 @@ shieldci_audit:
           if (rescanBtn) {
             rescanBtn.onclick = () => {
               closeAIFixModal();
-              startScan();
+              triggerRescanDefaultBranch();
             };
           }
 
@@ -1957,6 +1957,27 @@ shieldci_audit:
         btn.disabled = false;
         btn.innerHTML = originalBtnHtml;
       }
+    }
+
+    function triggerRescanDefaultBranch() {
+      if (currentScanData && currentScanData.target_type === 'website') {
+        startScan();
+        return;
+      }
+      if (currentScanData) {
+        const repoHint = currentScanData.repo_url || currentScanData.target_path || currentScanData.repo_name;
+        const gitUrlEl = document.getElementById('gitRepoUrl');
+        if (gitUrlEl && repoHint && (repoHint.includes('/') || repoHint.includes('http'))) {
+          gitUrlEl.value = repoHint;
+        }
+      }
+      setAssetCategory('repository');
+      const gitBranchEl = document.getElementById('gitBranch');
+      if (gitBranchEl) {
+        gitBranchEl.value = '';
+      }
+      showToast('Re-auditing default main branch...', 'info');
+      startScan();
     }
 
     function triggerScanWithBranch(branchName) {
@@ -2054,7 +2075,7 @@ shieldci_audit:
           if (rescanBtn) {
             rescanBtn.onclick = () => {
               closeBatchFixModal();
-              startScan();
+              triggerRescanDefaultBranch();
             };
           }
 

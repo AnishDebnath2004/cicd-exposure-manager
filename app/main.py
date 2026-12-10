@@ -35,7 +35,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.config import settings
 from app.models.schemas import (
     ScanRequest, ScanResult, ScanHistorySummary, ScheduledScan,
-    ScheduleCreateRequest, SeverityLevel, TargetCategory,
+    ScheduleCreateRequest, SeverityLevel, TargetCategory, FindingCategory,
     SettingsSchema, SettingsUpdateRequest, WebhookTestRequest, WebhookTestResponse,
     AIRemediationRequest, AIRemediationResponse, GitHubPROpenRequest, GitHubBatchPROpenRequest, GitHubPROpenResponse,
     CopilotChatRequest, CopilotChatResponse
@@ -900,11 +900,18 @@ async def generate_ai_remediation(
     if not target_finding:
         raise HTTPException(status_code=404, detail=f"Finding '{req.finding_id}' not found in scan.")
 
+    # Resolve repo file path (for live web URL findings, inspect vercel.json if present)
+    is_live_web_url = (
+        target_finding.category == FindingCategory.WEB_EXPOSURE
+        and str(target_finding.file_path or "").strip().lower().startswith(("http://", "https://"))
+    )
+    lookup_rel_path = "vercel.json" if is_live_web_url else target_finding.file_path.lstrip("/\\")
+
     # Try reading original file content ONLY if path is strictly confined within an allowed local root
     original_content = None
     if scan.target_path and os.path.exists(scan.target_path) and RepoFetcher.is_allowed_local_scan_path(scan.target_path):
         base_real = os.path.realpath(scan.target_path)
-        candidate_real = os.path.realpath(os.path.join(base_real, target_finding.file_path.lstrip("/\\")))
+        candidate_real = os.path.realpath(os.path.join(base_real, lookup_rel_path))
         try:
             in_bounds = os.path.commonpath([base_real, candidate_real]) == base_real
         except ValueError:
@@ -929,7 +936,7 @@ async def generate_ai_remediation(
         if parsed:
             owner, repo = parsed
             branch = scan.branch or "main"
-            clean_fp = target_finding.file_path.replace("\\", "/").lstrip("/")
+            clean_fp = lookup_rel_path.replace("\\", "/").lstrip("/")
             token = (req.github_token or "").strip() or None
             headers = {"User-Agent": "ShieldCI-Exposure-Manager/2.0"}
             if token:
@@ -938,7 +945,8 @@ async def generate_ai_remediation(
             # 1. Fetch via authenticated GitHub Contents API (works for both public and private repos)
             try:
                 import requests
-                api_url = f"{GitHubService.GITHUB_API_BASE}/repos/{owner}/{repo}/contents/{clean_fp}?ref={branch}"
+                ref_query = f"?ref={branch}" if scan.branch else ""
+                api_url = f"{GitHubService.GITHUB_API_BASE}/repos/{owner}/{repo}/contents/{clean_fp}{ref_query}"
                 r = await asyncio.to_thread(requests.get, api_url, headers=headers, timeout=8)
                 if r.status_code == 200:
                     data = r.json()
