@@ -77,6 +77,10 @@ This guide covers deployment architectures, cloud platforms, database setups, mi
 | `SHIELDCI_MAX_PES` | `60.0` | Default maximum allowable Pipeline Exposure Score before policy gate blockage. |
 | `SHIELDCI_GIT_TIMEOUT` | `60` | Maximum duration (seconds) allowed for remote `git clone` operations. |
 | `SHIELDCI_MAX_UPLOAD_MB`| `50` | Maximum allowable ZIP archive upload size in megabytes. |
+| `PUBLIC_BASE_URL` | `https://cicd-exposure-manager.vercel.app` | Canonical public URL used in `robots.txt`, `sitemap.xml`, and HTML SEO tags. |
+| `GOOGLE_SITE_VERIFICATION` | *(Unset)* | Optional Google Search Console `<meta name="google-site-verification">` token. |
+| `GOOGLE_SITE_VERIFICATION_FILE` | *(Unset)* | Optional Google HTML verification filename (e.g. `google1234567890abcdef.html`). |
+| `BING_SITE_VERIFICATION` | *(Unset)* | Optional Bing Webmaster Tools `<meta name="msvalidate.01">` token. |
 
 ---
 

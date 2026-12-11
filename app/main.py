@@ -10,7 +10,9 @@ import asyncio
 import base64
 import hashlib
 import hmac
+import html
 import os
+import re
 import shutil
 import smtplib
 import ssl as _ssl
@@ -436,7 +438,7 @@ async def add_security_headers(request: Request, call_next):
     req_path = request.url.path or ""
     if response.status_code < 400 and (
         req_path.startswith("/static/")
-        or req_path in ("/favicon.ico", "/robots.txt", "/qrcode.min.js")
+        or req_path in ("/favicon.ico", "/robots.txt", "/sitemap.xml", "/qrcode.min.js")
     ):
         response.headers.setdefault(
             "Cache-Control",
@@ -514,9 +516,55 @@ async def serve_favicon():
     return Response(status_code=204)
 
 
+DEFAULT_PUBLIC_BASE_URL = "https://cicd-exposure-manager.vercel.app"
+
+
+def _resolve_public_base_url() -> str:
+    """Resolves the canonical public origin URL for SEO metadata, robots.txt, and sitemap.xml."""
+    raw = (os.getenv("PUBLIC_BASE_URL") or os.getenv("SHIELDCI_PUBLIC_URL") or "").strip().rstrip("/")
+    if raw.startswith(("http://", "https://")):
+        return raw
+    return DEFAULT_PUBLIC_BASE_URL
+
+
 @app.get("/robots.txt", response_class=PlainTextResponse)
 async def serve_robots():
-    return "User-agent: *\nAllow: /\nDisallow: /api/\n"
+    base_url = _resolve_public_base_url()
+    return (
+        "User-agent: *\n"
+        "Allow: /\n"
+        "Disallow: /api/\n"
+        f"Sitemap: {base_url}/sitemap.xml\n"
+    )
+
+
+@app.get("/sitemap.xml")
+async def serve_sitemap():
+    base_url = html.escape(_resolve_public_base_url(), quote=True)
+    lastmod = datetime.utcnow().strftime("%Y-%m-%d")
+    sitemap_xml = (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
+        "  <url>\n"
+        f"    <loc>{base_url}/</loc>\n"
+        f"    <lastmod>{lastmod}</lastmod>\n"
+        "    <changefreq>weekly</changefreq>\n"
+        "    <priority>1.0</priority>\n"
+        "  </url>\n"
+        "</urlset>\n"
+    )
+    return Response(content=sitemap_xml, media_type="application/xml")
+
+
+@app.get("/google{token}.html", response_class=PlainTextResponse)
+async def serve_google_verification_file(token: str):
+    """Serves Google Search Console HTML verification file when configured via env."""
+    expected_file = os.getenv("GOOGLE_SITE_VERIFICATION_FILE", "").strip()
+    if expected_file and re.fullmatch(r"[A-Za-z0-9_-]{8,64}", token) and hmac.compare_digest(
+        expected_file, f"google{token}.html"
+    ):
+        return f"google-site-verification: {expected_file}\n"
+    raise HTTPException(status_code=404, detail="Not found")
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -526,7 +574,27 @@ async def serve_dashboard():
     if os.path.isfile(index_path):
         try:
             with open(index_path, "r", encoding="utf-8") as f:
-                return HTMLResponse(content=f.read())
+                page_html = f.read()
+
+            base_url = _resolve_public_base_url()
+            if base_url != DEFAULT_PUBLIC_BASE_URL:
+                page_html = page_html.replace(DEFAULT_PUBLIC_BASE_URL, html.escape(base_url, quote=True))
+
+            extra_meta = []
+            google_verif = os.getenv("GOOGLE_SITE_VERIFICATION", "").strip()
+            if google_verif:
+                extra_meta.append(
+                    f'  <meta name="google-site-verification" content="{html.escape(google_verif, quote=True)}" />'
+                )
+            bing_verif = os.getenv("BING_SITE_VERIFICATION", "").strip()
+            if bing_verif:
+                extra_meta.append(
+                    f'  <meta name="msvalidate.01" content="{html.escape(bing_verif, quote=True)}" />'
+                )
+            if extra_meta and "</head>" in page_html:
+                page_html = page_html.replace("</head>", "\n".join(extra_meta) + "\n</head>", 1)
+
+            return HTMLResponse(content=page_html)
         except Exception:
             return FileResponse(index_path)
     return HTMLResponse("<h1>ShieldCI Exposure Manager API is running. UI file missing in /static/index.html</h1>")

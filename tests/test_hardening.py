@@ -979,6 +979,75 @@ def test_low_frontend_routing_and_ux_flaws_remediated():
     assert "max-age=3600" in static_resp.headers.get("Cache-Control", "")
 
 
+def test_seo_discoverability_and_verification_endpoints(monkeypatch):
+    """Verifies sitemap.xml, robots.txt Sitemap directive, canonical/OG/JSON-LD tags, and Search Console verification."""
+    import json
+    import os
+    from starlette.requests import Request
+    from starlette.responses import Response
+    from fastapi import HTTPException
+    from app.main import (
+        add_security_headers, serve_robots, serve_sitemap,
+        serve_dashboard, serve_google_verification_file
+    )
+
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    html_path = os.path.join(root, "app", "static", "index.html")
+    og_img_path = os.path.join(root, "app", "static", "og-image.png")
+    html_doc = open(html_path, encoding="utf-8").read()
+
+    assert os.path.isfile(og_img_path) and os.path.getsize(og_img_path) > 1000
+    assert '<link rel="canonical" href="https://cicd-exposure-manager.vercel.app/" />' in html_doc
+    assert '<meta property="og:site_name" content="ShieldCI" />' in html_doc
+    assert 'application/ld+json' in html_doc
+    assert '"name": "ShieldCI"' in html_doc
+    assert 'ShieldCI:' in html_doc
+
+    # Default robots.txt & sitemap.xml
+    monkeypatch.delenv("PUBLIC_BASE_URL", raising=False)
+    robots = asyncio.run(serve_robots())
+    assert "Allow: /" in robots
+    assert "Disallow: /api/" in robots
+    assert "Sitemap: https://cicd-exposure-manager.vercel.app/sitemap.xml" in robots
+
+    sitemap_resp = asyncio.run(serve_sitemap())
+    assert sitemap_resp.status_code == 200
+    assert "application/xml" in sitemap_resp.media_type
+    sitemap_body = sitemap_resp.body.decode("utf-8")
+    assert "<loc>https://cicd-exposure-manager.vercel.app/</loc>" in sitemap_body
+
+    # Custom PUBLIC_BASE_URL propagates cleanly and verification tokens are HTML-escaped
+    monkeypatch.setenv("PUBLIC_BASE_URL", "https://shieldci.dev/")
+    monkeypatch.setenv("GOOGLE_SITE_VERIFICATION", 'abc"123<tag>')
+    monkeypatch.setenv("BING_SITE_VERIFICATION", "bing-verify-999")
+    monkeypatch.setenv("GOOGLE_SITE_VERIFICATION_FILE", "googleabc12345.html")
+
+    assert "Sitemap: https://shieldci.dev/sitemap.xml" in asyncio.run(serve_robots())
+    custom_sitemap = asyncio.run(serve_sitemap()).body.decode("utf-8")
+    assert "<loc>https://shieldci.dev/</loc>" in custom_sitemap
+
+    dash_html = asyncio.run(serve_dashboard()).body.decode("utf-8")
+    assert '<link rel="canonical" href="https://shieldci.dev/" />' in dash_html
+    assert 'content="abc&quot;123&lt;tag&gt;"' in dash_html
+    assert 'name="msvalidate.01" content="bing-verify-999"' in dash_html
+
+    verif_body = asyncio.run(serve_google_verification_file("abc12345"))
+    assert verif_body == "google-site-verification: googleabc12345.html\n"
+
+    try:
+        asyncio.run(serve_google_verification_file("wrongtoken"))
+        assert False, "Mismatched verification token must return 404"
+    except HTTPException as he:
+        assert he.status_code == 404
+
+    async def _ok_next(_req):
+        return Response(content=b"ok", status_code=200)
+
+    sm_req = Request({"type": "http", "method": "GET", "path": "/sitemap.xml", "headers": [], "query_string": b"", "scheme": "https"})
+    sm_hdr_resp = asyncio.run(add_security_headers(sm_req, _ok_next))
+    assert "max-age=3600" in sm_hdr_resp.headers.get("Cache-Control", "")
+
+
 def test_ssrf_nat64_and_ipv4_mapped_ipv6(monkeypatch):
     """Verifies NAT64 (64:ff9b::/96) public hosts work while private/metadata IPv4 smuggling stays blocked."""
     import socket

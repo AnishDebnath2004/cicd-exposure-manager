@@ -16,7 +16,7 @@
       ]
     },
     {
-      "source": "/(favicon\\.ico|robots\\.txt)",
+      "source": "/(favicon\\.ico|robots\\.txt|sitemap\\.xml)",
       "headers": [
         {
           "key": "Cache-Control",
