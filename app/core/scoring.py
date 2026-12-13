@@ -38,7 +38,9 @@ class ExposureScorer:
         pes = min(100.0, round(raw_score, 1))
 
         # Risk Grade Assignment
-        if pes == 0:
+        if file_count == 0 and len(findings) == 0:
+            grade = "N/A (Blank Repo)"
+        elif pes == 0:
             grade = "A+ (Hardened)"
         elif pes <= 15:
             grade = "A (Low Risk)"
@@ -85,7 +87,11 @@ class ExposureScorer:
             if low > 0: violators.append(f"{low} LOW")
             policy_reasons.append(f"Found {', '.join(violators)} exposure(s) (gate policy fails on ANY LOW+)")
 
-        if policy_passed:
+        if file_count == 0 and len(findings) == 0:
+            policy_reasons.append(
+                "Warning: Blank or empty repository (0 scannable files found — no code was audited)"
+            )
+        elif policy_passed:
             policy_reasons.append(f"Passed: Exposure Score ({pes} <= {max_pes}) meets security quality threshold")
 
         return ScanSummary(

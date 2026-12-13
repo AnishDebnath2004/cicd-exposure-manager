@@ -290,3 +290,67 @@ def test_ui_forgot_password_elements_and_controllers_present():
     # 4. Check that User login sections feature "Forgot password" option
     assert "openForgotPasswordFlow('user'" in html, "User login must have Forgot Password hook"
 
+    # 5. Check repeatable & anytime reset UI helpers exist
+    assert 'id="forgotResendCodeBtn"' in html, "Missing resend verification code button"
+    assert "function resendForgotPasswordCode" in html or "async function resendForgotPasswordCode" in html
+    assert "function openForgotPasswordFromSession" in html
+    assert "function resetForgotPasswordFormState" in html
+
+
+def test_repeated_and_anytime_password_resets_clear_lockouts():
+    """Users can reset passwords repeatedly anytime and clear prior login rate-limit lockouts."""
+    import uuid
+
+    test_email = f"multi_reset_{uuid.uuid4().hex[:8]}@shieldci.io"
+    initial_pw = "InitialPass#123"
+    pw_hash, salt = hash_password(initial_pw)
+    user = storage.create_user(
+        email=test_email,
+        password_hash=pw_hash,
+        salt=salt,
+        full_name="Repeat Reset Tester",
+        organization="TestCorp",
+        role="developer"
+    )
+
+    try:
+        # 1. Trigger 5 failed login attempts to lock account login for IP/email
+        for _ in range(5):
+            with pytest.raises(HTTPException) as exc:
+                asyncio.run(login(UserLoginRequest(email=test_email, password="WrongPassword!999")))
+            assert exc.value.status_code in (401, 429)
+
+        with pytest.raises(HTTPException) as locked_exc:
+            asyncio.run(login(UserLoginRequest(email=test_email, password=initial_pw)))
+        assert locked_exc.value.status_code == 429
+
+        # 2. Perform multiple consecutive password resets anytime (including requesting multiple codes)
+        latest_pw = initial_pw
+        for idx in range(1, 4):
+            # Request an extra code first, then immediately request a fresh code and confirm with it
+            _ = asyncio.run(request_password_reset(PasswordResetRequest(email=test_email, role="user")))
+            req_res = asyncio.run(request_password_reset(PasswordResetRequest(email=test_email, role="user")))
+            assert req_res.reset_token and req_res.reset_code
+
+            next_pw = f"ResetPass#{idx}_{uuid.uuid4().hex[:6]}"
+            confirm_res = asyncio.run(confirm_password_reset(PasswordResetConfirmRequest(
+                reset_token=req_res.reset_token,
+                code=req_res.reset_code,
+                new_password=next_pw,
+                confirm_password=next_pw
+            )))
+            assert confirm_res.status == "success"
+            assert confirm_res.access_token
+            latest_pw = next_pw
+
+            # Login lockout must be cleared immediately after password reset
+            login_res = asyncio.run(login(UserLoginRequest(email=test_email, password=latest_pw)))
+            assert login_res.access_token is not None
+    finally:
+        storage.clear_login_failures_for_email(test_email)
+        try:
+            storage.delete_user(user.id)
+        except Exception:
+            pass
+
+

@@ -773,7 +773,16 @@ shieldci_audit:
         if (progressBar) progressBar.style.width = '100%';
         currentScanData = data;
         renderResults(data);
-        showToast("Exposure audit completed successfully!", "success");
+        const scanWarnings = (data.metadata && Array.isArray(data.metadata.warnings)) ? data.metadata.warnings : [];
+        const isBlankScan = Boolean(
+          (data.metadata && data.metadata.is_blank_repo) ||
+          (data.target_type === 'repository' && data.summary && data.summary.scanned_files_count === 0)
+        );
+        if (isBlankScan || scanWarnings.length > 0) {
+          showToast(scanWarnings[0] || "Warning: This repository is blank (no scannable files found).", "warning");
+        } else {
+          showToast("Exposure audit completed successfully!", "success");
+        }
         fetchQuota();
         fetchOverviewStats();
       } catch (err) {
@@ -820,7 +829,7 @@ shieldci_audit:
         iconBox.innerHTML = `<i class="fa-solid fa-code-branch text-indigo-400"></i>`;
       }
 
-      // Telemetry Box
+      // Telemetry Box & Blank Repository Warning
       const telemBox = document.getElementById('resTelemetryBox');
       telemBox.innerHTML = '';
       if (data.target_type === 'website' && data.metadata) {
@@ -844,6 +853,24 @@ shieldci_audit:
         telemBox.classList.add('hidden');
       }
 
+      const warnings = (data.metadata && Array.isArray(data.metadata.warnings)) ? data.metadata.warnings : [];
+      const isBlankRepo = Boolean(
+        (data.metadata && data.metadata.is_blank_repo) ||
+        (data.target_type === 'repository' && s && s.scanned_files_count === 0)
+      );
+      const blankWarnBox = document.getElementById('resBlankRepoWarning');
+      const blankWarnText = document.getElementById('resBlankRepoWarningText');
+      if (blankWarnBox) {
+        if (isBlankRepo || warnings.length > 0) {
+          if (blankWarnText) {
+            blankWarnText.textContent = warnings[0] || "This repository appears to be blank (0 scannable files found). Push source code or CI/CD workflows before relying on this audit.";
+          }
+          blankWarnBox.classList.remove('hidden');
+        } else {
+          blankWarnBox.classList.add('hidden');
+        }
+      }
+
       // Metrics - Dynamic score and grade coloring
       const pesEl = document.getElementById('pesScore');
       const gradeBadge = document.getElementById('riskGradeBadge');
@@ -852,7 +879,10 @@ shieldci_audit:
       let scoreColorClass = 'text-rose-500';
       let gradeBadgeClass = 'bg-rose-500/10 text-rose-400 border border-rose-500/30';
 
-      if (pes <= 15) {
+      if (isBlankRepo && s.total_findings === 0) {
+        scoreColorClass = 'text-amber-400';
+        gradeBadgeClass = 'bg-amber-500/10 text-amber-400 border border-amber-500/30';
+      } else if (pes <= 15) {
         scoreColorClass = 'text-emerald-400';
         gradeBadgeClass = 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/30';
       } else if (pes <= 35) {
@@ -882,7 +912,16 @@ shieldci_audit:
 
       const policyElem = document.getElementById('policyStatus');
       const policySubtext = document.getElementById('policySubtext');
-      if (s.policy_passed) {
+      if (s.policy_passed && isBlankRepo) {
+        policyElem.innerHTML = `<i class="fa-solid fa-triangle-exclamation"></i> WARNING`;
+        policyElem.className = "text-2xl font-black my-3 text-amber-400 tracking-tight flex items-center gap-2";
+        if (policySubtext) {
+          const reason = (s.policy_reasons && s.policy_reasons.length > 0)
+            ? s.policy_reasons[0]
+            : "Warning: Blank repository (0 scannable files found)";
+          policySubtext.innerHTML = `<i class="fa-solid fa-triangle-exclamation text-amber-400"></i> <span class="text-amber-300 font-medium truncate" title="${escapeHtml(reason)}">${escapeHtml(reason)}</span>`;
+        }
+      } else if (s.policy_passed) {
         policyElem.innerHTML = `<i class="fa-solid fa-circle-check"></i> PASSED`;
         policyElem.className = "text-2xl font-black my-3 text-emerald-400 tracking-tight flex items-center gap-2";
         if (policySubtext) {
@@ -906,7 +945,7 @@ shieldci_audit:
       document.getElementById('sbomTabCount').innerText = (data.sbom_components || []).length;
 
       renderCharts(s, data.findings);
-      renderFindingsTable(data.findings);
+      renderFindingsTable(data.findings, isBlankRepo);
       renderSbomTable(data.sbom_components || []);
 
       // Advanced Tri-Vector Differentiators
@@ -967,11 +1006,15 @@ shieldci_audit:
     }
 
     // Render Findings Table
-    function renderFindingsTable(findings) {
+    function renderFindingsTable(findings, isBlankRepo = false) {
       const tbody = document.getElementById('findingsTable');
       tbody.innerHTML = '';
 
       if (!findings || findings.length === 0) {
+        if (isBlankRepo) {
+          tbody.innerHTML = `<tr><td colspan="4" class="px-5 py-12 text-center text-amber-300 font-medium"><i class="fa-solid fa-triangle-exclamation text-amber-400 mr-1.5"></i> Blank repository warning: No scannable files were found in this repository, so no security checks could run.</td></tr>`;
+          return;
+        }
         tbody.innerHTML = `<tr><td colspan="4" class="px-5 py-12 text-center text-slate-500 font-medium">✨ Zero security exposures detected in this asset!</td></tr>`;
         return;
       }
@@ -1379,6 +1422,7 @@ shieldci_audit:
       let border = "border-indigo-500/40 bg-surface-900";
       let icon = '<i class="fa-solid fa-circle-info text-indigo-400"></i>';
       if (type === 'success') { border = "border-emerald-500/40 bg-surface-900"; icon = '<i class="fa-solid fa-circle-check text-emerald-400"></i>'; }
+      if (type === 'warning') { border = "border-amber-500/40 bg-surface-900"; icon = '<i class="fa-solid fa-triangle-exclamation text-amber-400"></i>'; }
       if (type === 'error') { border = "border-rose-500/40 bg-surface-900"; icon = '<i class="fa-solid fa-circle-exclamation text-rose-400"></i>'; }
 
       toast.className = `p-3.5 rounded-xl border text-xs font-semibold text-slate-100 flex items-center gap-2.5 shadow-2xl backdrop-blur transition-all transform duration-300 translate-y-2 pointer-events-auto ${border}`;
@@ -2952,6 +2996,9 @@ shieldci_audit:
         if (loginForm) loginForm.classList.add('hidden');
         if (signupForm) signupForm.classList.add('hidden');
         if (forgotForm) forgotForm.classList.remove('hidden');
+        if (!currentResetToken) {
+          resetForgotPasswordFormState(true);
+        }
         if (forgotCurrentRole === 'admin') {
           if (adminBtn) adminBtn.className = "py-2 rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-1.5 bg-gradient-to-r from-amber-500 to-amber-400 text-slate-950 shadow-md shadow-amber-500/25";
           if (title) title.innerHTML = '<span class="text-amber-400"><i class="fa-solid fa-crown"></i> Reset Administrator Password</span>';
@@ -3226,17 +3273,40 @@ shieldci_audit:
     let forgotCurrentRole = 'user';
     let currentResetToken = null;
 
+    function resetForgotPasswordFormState(resetToStep1 = true) {
+      ['forgotCode', 'forgotNewPassword', 'forgotConfirmPassword', 'forgotMfaCode'].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.value = '';
+      });
+      const disp = document.getElementById('forgotDispCode');
+      if (disp) disp.textContent = '------';
+      const mfaWrapper = document.getElementById('forgotMfaWrapper');
+      if (mfaWrapper) mfaWrapper.classList.add('hidden');
+
+      if (resetToStep1) {
+        currentResetToken = null;
+        const confirmedEmail = document.getElementById('forgotConfirmedEmail');
+        if (confirmedEmail) confirmedEmail.textContent = '';
+        const step1 = document.getElementById('forgotStep1');
+        const step2 = document.getElementById('forgotStep2');
+        if (step1) step1.classList.remove('hidden');
+        if (step2) step2.classList.add('hidden');
+      }
+    }
+
+    function openForgotPasswordFromSession() {
+      closeUserPasswordModal();
+      const role = (currentUser && currentUser.role === 'admin') ? 'admin' : 'user';
+      const email = (currentUser && currentUser.email) ? currentUser.email : '';
+      openForgotPasswordFlow(role, email);
+    }
+
     function openForgotPasswordFlow(role = 'user', prefillEmail = '') {
       forgotCurrentRole = role === 'admin' ? 'admin' : 'user';
       currentResetToken = null;
       openAuthModal('forgot');
       setForgotRole(forgotCurrentRole);
-
-      // Reset steps
-      const step1 = document.getElementById('forgotStep1');
-      const step2 = document.getElementById('forgotStep2');
-      if (step1) step1.classList.remove('hidden');
-      if (step2) step2.classList.add('hidden');
+      resetForgotPasswordFormState(true);
 
       // Pre-fill email
       const emailInput = document.getElementById('forgotEmail');
@@ -3343,26 +3413,27 @@ shieldci_audit:
       }
     }
 
-    async function handleForgotPasswordRequest(event) {
-      event.preventDefault();
-      const email = document.getElementById('forgotEmail').value.trim();
-      const btn = document.getElementById('forgotRequestBtn');
-      const originalText = btn.innerHTML;
+    async function submitForgotPasswordRequest(email, btn) {
+      const cleanEmail = (email || '').trim();
+      const targetBtn = btn || document.getElementById('forgotRequestBtn');
+      const originalText = targetBtn ? targetBtn.innerHTML : '';
 
-      if (!email) {
+      if (!cleanEmail) {
         showAuthAlert("Please enter your account email address.", "error");
         return;
       }
 
-      btn.disabled = true;
-      btn.innerHTML = `<i class="fa-solid fa-circle-notch animate-spin"></i> <span>Requesting Reset Code...</span>`;
+      if (targetBtn) {
+        targetBtn.disabled = true;
+        targetBtn.innerHTML = `<i class="fa-solid fa-circle-notch animate-spin"></i> <span>Requesting Reset Code...</span>`;
+      }
       hideAuthAlert();
 
       try {
         const res = await fetch('/api/auth/password/reset-request', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ email: email, role: forgotCurrentRole })
+          body: JSON.stringify({ email: cleanEmail, role: forgotCurrentRole })
         });
 
         const data = await res.json();
@@ -3372,6 +3443,7 @@ shieldci_audit:
         }
 
         currentResetToken = data.reset_token;
+        resetForgotPasswordFormState(false);
 
         // Switch to Step 2
         document.getElementById('forgotStep1').classList.add('hidden');
@@ -3408,9 +3480,33 @@ shieldci_audit:
       } catch (err) {
         showAuthAlert(`Network error: ${err.message}`, "error");
       } finally {
-        btn.disabled = false;
-        btn.innerHTML = originalText;
+        if (targetBtn) {
+          targetBtn.disabled = false;
+          targetBtn.innerHTML = originalText;
+        }
       }
+    }
+
+    async function handleForgotPasswordRequest(event) {
+      event.preventDefault();
+      const email = document.getElementById('forgotEmail')?.value || '';
+      const btn = document.getElementById('forgotRequestBtn');
+      await submitForgotPasswordRequest(email, btn);
+    }
+
+    async function resendForgotPasswordCode() {
+      const emailInput = document.getElementById('forgotEmail');
+      const confirmedEl = document.getElementById('forgotConfirmedEmail');
+      const email = (emailInput?.value || confirmedEl?.textContent || '').trim();
+      if (emailInput && email && !emailInput.value) {
+        emailInput.value = email;
+      }
+      if (!email) {
+        backToForgotStep1();
+        showAuthAlert("Please enter your account email address to receive a new code.", "error");
+        return;
+      }
+      await submitForgotPasswordRequest(email, document.getElementById('forgotResendCodeBtn'));
     }
 
     async function handleForgotPasswordConfirm(event) {
@@ -3423,8 +3519,7 @@ shieldci_audit:
       const originalText = btn.innerHTML;
 
       if (!currentResetToken) {
-        showAuthAlert("Reset session expired. Please start over.", "error");
-        backToForgotStep1();
+        showAuthAlert("Reset session expired. Click 'Send New Code' or request a new code to continue.", "error");
         return;
       }
       if (!code) {
@@ -3463,9 +3558,16 @@ shieldci_audit:
 
         const data = await res.json();
         if (!res.ok) {
-          showAuthAlert(data.detail || "Password reset failed. Please check your verification code.", "error");
+          const detail = data.detail || "Password reset failed. Please check your verification code.";
+          const lowerDetail = detail.toLowerCase();
+          if (res.status === 429 || lowerDetail.includes('expired') || lowerDetail.includes('already been used') || lowerDetail.includes('locked')) {
+            currentResetToken = null;
+          }
+          showAuthAlert(detail, "error");
           return;
         }
+
+        resetForgotPasswordFormState(true);
 
         // Success! Set auth state if access token returned
         if (data.access_token && data.user) {
@@ -6388,7 +6490,9 @@ const SC_HANDLERS = {
   h_202: function(event) { closeMfaChallengeModal() },
   h_203: function(event) { openAdminRecoveryCodesModal() },
   h_204: function(event) { openAdminDisableMfaModal() },
-  h_205: function(event) { openAdminMfaSetupModal() }
+  h_205: function(event) { openAdminMfaSetupModal() },
+  h_206: function(event) { resendForgotPasswordCode() },
+  h_207: function(event) { openForgotPasswordFromSession() }
 };
 
 const SC_ACTIONS = {

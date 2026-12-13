@@ -1629,6 +1629,8 @@ async def change_password(
     if not updated:
         raise HTTPException(status_code=500, detail="Failed to update password.")
 
+    storage.clear_login_failures_for_email(current_user.email)
+
     # Retrieve updated user record to get new token_version and issue fresh session token
     updated_user = storage.get_user_by_id(current_user.id)
     new_token = create_access_token(
@@ -1888,6 +1890,10 @@ async def confirm_password_reset(req: PasswordResetConfirmRequest):
     updated = storage.update_user_password(user_id, pw_hash, salt)
     if not updated:
         raise HTTPException(status_code=500, detail="Failed to update password in database.")
+
+    target_email = getattr(user_record, "email", None) or user_email
+    if target_email:
+        storage.clear_login_failures_for_email(target_email)
 
     storage.update_last_login(user_id)
     storage.refresh()

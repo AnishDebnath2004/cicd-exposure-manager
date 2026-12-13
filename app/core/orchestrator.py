@@ -185,13 +185,22 @@ class ExposureOrchestrator:
             repo_name = request.repo_name or detected_repo_name
 
             file_count = 0
+            raw_file_count = 0
+            has_ignored_entries = False
             for root, dirs, files in os.walk(target_dir):
-                dirs[:] = [
-                    d for d in dirs
+                non_git_dirs = [d for d in dirs if d != ".git"]
+                raw_file_count += len(files)
+
+                filtered_dirs = [
+                    d for d in non_git_dirs
                     if d not in settings.scanner.IGNORED_DIRECTORIES
                     and not d.endswith(".dist-info")
                     and not d.endswith(".egg-info")
                 ]
+                if len(filtered_dirs) < len(non_git_dirs) or (not files and non_git_dirs):
+                    has_ignored_entries = True
+                dirs[:] = filtered_dirs
+
                 for f in files:
                     ext = os.path.splitext(f)[1].lower()
                     if ext not in settings.scanner.IGNORED_EXTENSIONS:
@@ -199,6 +208,18 @@ class ExposureOrchestrator:
                         rel_f = os.path.relpath(full_f, target_dir).replace("\\", "/").lower()
                         if not any(part in settings.scanner.IGNORED_DIRECTORIES or part.endswith(".dist-info") or part.endswith(".egg-info") for part in rel_f.split("/")):
                             file_count += 1
+
+            is_blank_repo = (file_count == 0)
+            repo_warnings = []
+            if is_blank_repo:
+                if raw_file_count == 0 and not has_ignored_entries:
+                    repo_warnings.append(
+                        f"Warning: The repository '{repo_name}' is blank (0 files found). Push code or CI/CD workflows before relying on this audit."
+                    )
+                else:
+                    repo_warnings.append(
+                        f"Warning: The repository '{repo_name}' has no scannable source, workflow, or configuration files (0 scannable files found)."
+                    )
 
             all_findings = []
             all_findings.extend(self.workflow_scanner.scan(target_dir))
@@ -281,7 +302,12 @@ class ExposureOrchestrator:
                 summary=summary,
                 findings=all_findings,
                 sbom_components=sbom_components,
-                metadata={"file_count": file_count},
+                metadata={
+                    "file_count": file_count,
+                    "raw_file_count": raw_file_count,
+                    "is_blank_repo": is_blank_repo,
+                    "warnings": repo_warnings,
+                },
                 toxic_combinations=toxic_combos,
                 attack_graph=attack_graph,
                 auto_discovery=auto_disc,

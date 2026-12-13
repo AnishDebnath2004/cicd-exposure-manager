@@ -950,6 +950,23 @@ class SQLiteStorageAdapter:
             cursor.execute("DELETE FROM auth_rate_limits WHERE scope_key = ?", (scope_key,))
             conn.commit()
 
+    def clear_login_failures_for_email(self, email: str):
+        """Clears all IP-scoped login rate-limit lockouts for an email address."""
+        clean_email = (email or "").strip().lower()
+        if not clean_email:
+            return
+        suffix = f":{clean_email}"
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT scope_key FROM auth_rate_limits WHERE scope_key LIKE 'login:%'")
+            keys_to_delete = [
+                row["scope_key"] for row in cursor.fetchall()
+                if isinstance(row["scope_key"], str) and row["scope_key"].lower().endswith(suffix)
+            ]
+            for key in keys_to_delete:
+                cursor.execute("DELETE FROM auth_rate_limits WHERE scope_key = ?", (key,))
+            conn.commit()
+
 
 # ==============================================================
 # PostgreSQL Storage Adapter (Production, Cloud & Serverless)
@@ -1977,6 +1994,25 @@ class PostgresStorageAdapter:
                 cursor.execute("DELETE FROM auth_rate_limits WHERE scope_key = %s", (scope_key,))
             conn.commit()
 
+    def clear_login_failures_for_email(self, email: str):
+        """Clears all IP-scoped login rate-limit lockouts for an email address."""
+        clean_email = (email or "").strip().lower()
+        if not clean_email:
+            return
+        suffix = f":{clean_email}"
+        with self._get_connection() as conn:
+            with self._get_cursor(conn) as cursor:
+                cursor.execute("SELECT scope_key FROM auth_rate_limits WHERE scope_key LIKE 'login:%%'")
+                rows = cursor.fetchall()
+                keys_to_delete = []
+                for row in rows:
+                    key = row["scope_key"] if isinstance(row, dict) else row[0]
+                    if isinstance(key, str) and key.lower().endswith(suffix):
+                        keys_to_delete.append(key)
+                for key in keys_to_delete:
+                    cursor.execute("DELETE FROM auth_rate_limits WHERE scope_key = %s", (key,))
+            conn.commit()
+
 
 # ==============================================================
 # Master Storage Engine (Dual-Engine Proxy)
@@ -2268,6 +2304,9 @@ class StorageEngine:
 
     def clear_auth_failures(self, scope_key: str):
         return self.adapter.clear_auth_failures(scope_key=scope_key)
+
+    def clear_login_failures_for_email(self, email: str):
+        return self.adapter.clear_login_failures_for_email(email=email)
 
     def _sync_runtime_settings(self):
         """Synchronizes persisted settings into in-memory settings config."""

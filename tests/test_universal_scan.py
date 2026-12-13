@@ -406,6 +406,73 @@ def test_api_endpoints_patch_and_graph(repo_res):
     print("[OK] API endpoints (patch, attack-graph, triangulate, health) verified successfully")
 
 
+def test_blank_repo_scan_emits_warning_and_banner_metadata(monkeypatch):
+    """Scanning a blank repository URL yields explicit warnings instead of a clean A+ pass."""
+    blank_dir = tempfile.mkdtemp(prefix="blank_repo_scan_", dir=settings.TEMP_SCAN_DIR)
+    os.makedirs(os.path.join(blank_dir, ".git"), exist_ok=True)
+    with open(os.path.join(blank_dir, ".git", "HEAD"), "w", encoding="utf-8") as f:
+        f.write("ref: refs/heads/main\n")
+
+    try:
+        monkeypatch.setattr(
+            RepoFetcher,
+            "clone_git_repo",
+            classmethod(lambda cls, git_url, branch=None, dest_dir=None: blank_dir)
+        )
+        orchestrator = ExposureOrchestrator()
+        result = orchestrator.run_scan(
+            ScanRequest(
+                target="https://github.com/octocat/blank-empty-repo",
+                target_type=TargetCategory.REPOSITORY,
+            )
+        )
+        assert result.summary.scanned_files_count == 0
+        assert result.summary.risk_grade == "N/A (Blank Repo)"
+        assert any("blank" in r.lower() or "warning" in r.lower() for r in result.summary.policy_reasons)
+        assert result.metadata.get("is_blank_repo") is True
+        warnings = result.metadata.get("warnings") or []
+        assert len(warnings) >= 1 and "blank" in warnings[0].lower()
+
+        index_html = open(os.path.join(settings.BASE_DIR, "app", "static", "index.html"), encoding="utf-8").read()
+        app_js = open(os.path.join(settings.BASE_DIR, "app", "static", "app.js"), encoding="utf-8").read()
+        assert 'id="resBlankRepoWarning"' in index_html
+        assert 'id="resBlankRepoWarningText"' in index_html
+        assert "resBlankRepoWarning" in app_js and "isBlankRepo" in app_js
+    finally:
+        RepoFetcher.safe_cleanup(blank_dir)
+
+
+def test_download_repo_archive_detects_remote_blank_github_repo(monkeypatch):
+    """Serverless archive download returns an empty dir when GitHub API confirms an empty repo."""
+    class _FakeResponse:
+        def __init__(self, status_code, text="", json_data=None):
+            self.status_code = status_code
+            self.text = text
+            self._json_data = json_data
+
+        def iter_content(self, chunk_size=1024):
+            return []
+
+        def json(self):
+            return self._json_data
+
+    def _fake_safe_get(url, **kwargs):
+        if url.endswith("/contents"):
+            return _FakeResponse(404, text='{"message": "This repository is empty."}')
+        if "api.github.com/repos/octocat/empty-repo" in url:
+            return _FakeResponse(200, json_data={"size": 0, "full_name": "octocat/empty-repo"})
+        return _FakeResponse(404, text="Not Found")
+
+    monkeypatch.setattr("app.core.repo_fetcher.safe_http_get", _fake_safe_get)
+    dest_dir = tempfile.mkdtemp(prefix="blank_archive_", dir=settings.TEMP_SCAN_DIR)
+    try:
+        out_dir = RepoFetcher.download_repo_archive("https://github.com/octocat/empty-repo", dest_dir=dest_dir)
+        assert os.path.isdir(out_dir)
+        assert os.listdir(out_dir) == []
+    finally:
+        RepoFetcher.safe_cleanup(dest_dir)
+
+
 if __name__ == "__main__":
     print("==================================================")
     print(" ShieldCI Tri-Vector Universal Scan Verification ")

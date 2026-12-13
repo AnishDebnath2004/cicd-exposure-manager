@@ -2734,8 +2734,14 @@ python -m app.cli db postgresql://readonly:pass@db.internal:5432/app</code></pre
               </div>
 
               <div class="flex items-center justify-between pt-1 flex-wrap gap-2">
-                <span class="text-[11px] text-slate-400"><i class="fa-solid fa-circle-info text-indigo-400 mr-1"></i>
-                  Passwords must be at least 8 characters. Session token will rotate automatically.</span>
+                <div class="flex items-center gap-3 flex-wrap">
+                  <span class="text-[11px] text-slate-400"><i class="fa-solid fa-circle-info text-indigo-400 mr-1"></i>
+                    Passwords must be at least 8 characters. Session token will rotate automatically.</span>
+                  <button type="button" data-sc-click="h_207"
+                    class="text-[11px] text-amber-400 hover:text-amber-300 font-semibold underline underline-offset-2 flex items-center gap-1">
+                    <i class="fa-solid fa-key text-[10px]"></i> Reset via Verification Code
+                  </button>
+                </div>
                 <button id="userPortalPwBtn" type="submit"
                   class="px-5 py-2 rounded-xl font-bold text-xs bg-gradient-to-r from-indigo-600 to-indigo-500 hover:from-indigo-500 hover:to-indigo-400 text-white shadow-md shadow-indigo-600/30 transition flex items-center gap-1.5">
                   <i class="fa-solid fa-key"></i> Update Password
@@ -3055,6 +3061,21 @@ python -m app.cli db postgresql://readonly:pass@db.internal:5432/app</code></pre
               class="px-3.5 py-2 bg-indigo-600/20 hover:bg-indigo-600/30 border border-indigo-500/30 rounded-xl text-xs font-semibold text-indigo-300 transition-all flex items-center gap-1.5 shadow-sm">
               <i class="fa-solid fa-rotate-right"></i> Re-Audit
             </button>
+          </div>
+        </div>
+
+        <!-- Blank / Empty Repository Warning Banner -->
+        <div id="resBlankRepoWarning"
+          class="hidden p-4 rounded-2xl bg-amber-500/10 border border-amber-500/40 flex items-start gap-3 shadow-lg">
+          <div
+            class="w-10 h-10 rounded-xl bg-amber-500/20 text-amber-400 border border-amber-500/30 flex items-center justify-center text-lg shrink-0">
+            <i class="fa-solid fa-triangle-exclamation"></i>
+          </div>
+          <div class="flex-1">
+            <h4 class="text-sm font-bold text-amber-300 tracking-tight">Blank Repository Warning</h4>
+            <p id="resBlankRepoWarningText" class="text-xs text-amber-200 mt-1">
+              This repository is blank (0 scannable files found). Push source code or CI/CD workflows before auditing.
+            </p>
           </div>
         </div>
 
@@ -4552,10 +4573,16 @@ python -m app.cli db postgresql://readonly:pass@db.internal:5432/app</code></pre
                           </button>
                         </div>
                       </div>
-                      <button type="submit" id="changePasswordBtn"
-                        class="px-4 py-2 bg-surface-850 hover:bg-surface-800 border border-slate-700 text-slate-200 hover:text-white rounded-xl text-xs font-bold transition flex items-center gap-2">
-                        <i class="fa-solid fa-lock"></i> Change Password
-                      </button>
+                      <div class="flex items-center justify-between flex-wrap gap-2">
+                        <button type="submit" id="changePasswordBtn"
+                          class="px-4 py-2 bg-surface-850 hover:bg-surface-800 border border-slate-700 text-slate-200 hover:text-white rounded-xl text-xs font-bold transition flex items-center gap-2">
+                          <i class="fa-solid fa-lock"></i> Change Password
+                        </button>
+                        <button type="button" data-sc-click="h_207"
+                          class="text-xs text-amber-400 hover:text-amber-300 font-semibold underline underline-offset-2 flex items-center gap-1">
+                          <i class="fa-solid fa-key text-[10px]"></i> Reset via Code
+                        </button>
+                      </div>
                     </form>
                   </div>
                 </div>
@@ -5752,11 +5779,17 @@ jobs:
             <span>Reset Password &amp; Sign In</span>
           </button>
 
-          <div class="pt-2 flex items-center justify-between text-xs text-slate-400 border-t border-slate-800/60 mt-3">
-            <button type="button" data-sc-click="h_164"
-              class="text-slate-400 hover:text-slate-200 flex items-center gap-1">
-              <i class="fa-solid fa-arrow-left text-[10px]"></i> Re-enter Email
-            </button>
+          <div class="pt-2 flex items-center justify-between flex-wrap gap-2 text-xs text-slate-400 border-t border-slate-800/60 mt-3">
+            <div class="flex items-center gap-3">
+              <button type="button" data-sc-click="h_164"
+                class="text-slate-400 hover:text-slate-200 flex items-center gap-1">
+                <i class="fa-solid fa-arrow-left text-[10px]"></i> Re-enter Email
+              </button>
+              <button type="button" id="forgotResendCodeBtn" data-sc-click="h_206"
+                class="text-amber-400 hover:text-amber-300 font-semibold flex items-center gap-1">
+                <i class="fa-solid fa-arrows-rotate text-[10px]"></i> Send New Code
+              </button>
+            </div>
             <button type="button" data-sc-click="h_159"
               class="text-indigo-400 hover:text-indigo-300 font-semibold underline underline-offset-2">
               Cancel &amp; Sign In
@@ -6422,13 +6455,19 @@ jobs:
           </div>
         </div>
 
-        <div class="pt-2 flex items-center justify-end gap-2.5">
-          <button type="button" data-sc-click="h_182"
-            class="px-4 py-2 rounded-xl text-xs font-semibold text-slate-300 hover:text-white bg-surface-900 hover:bg-surface-850 border border-slate-700 transition-all">Cancel</button>
-          <button type="submit" id="userPasswordModalSubmitBtn"
-            class="px-5 py-2 rounded-xl text-xs font-bold text-white bg-gradient-to-r from-indigo-600 to-indigo-500 hover:from-indigo-500 hover:to-indigo-400 shadow-md shadow-indigo-600/25 border border-indigo-500/40 transition-all flex items-center gap-1.5">
-            <i class="fa-solid fa-key"></i> Update Password
+        <div class="pt-2 flex items-center justify-between gap-2.5 flex-wrap">
+          <button type="button" data-sc-click="h_207"
+            class="text-xs text-amber-400 hover:text-amber-300 font-semibold underline underline-offset-2 flex items-center gap-1">
+            <i class="fa-solid fa-unlock-keyhole text-[11px]"></i> Forgot? Reset via Code
           </button>
+          <div class="flex items-center gap-2.5">
+            <button type="button" data-sc-click="h_182"
+              class="px-4 py-2 rounded-xl text-xs font-semibold text-slate-300 hover:text-white bg-surface-900 hover:bg-surface-850 border border-slate-700 transition-all">Cancel</button>
+            <button type="submit" id="userPasswordModalSubmitBtn"
+              class="px-5 py-2 rounded-xl text-xs font-bold text-white bg-gradient-to-r from-indigo-600 to-indigo-500 hover:from-indigo-500 hover:to-indigo-400 shadow-md shadow-indigo-600/25 border border-indigo-500/40 transition-all flex items-center gap-1.5">
+              <i class="fa-solid fa-key"></i> Update Password
+            </button>
+          </div>
         </div>
       </form>
     </div>

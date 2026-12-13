@@ -164,6 +164,66 @@ class RepoFetcher:
         return norm_url, clean_branch
 
     @classmethod
+    def _is_remote_repo_blank(
+        cls,
+        gh_owner: Optional[str] = None,
+        gh_repo: Optional[str] = None,
+        gl_owner: Optional[str] = None,
+        gl_repo: Optional[str] = None,
+        bb_owner: Optional[str] = None,
+        bb_repo: Optional[str] = None,
+    ) -> bool:
+        """Checks provider metadata APIs to detect a valid, public, yet completely empty repository."""
+        api_headers = {
+            "User-Agent": "ShieldCI-Security-Auditor/1.0",
+            "Accept": "application/json",
+        }
+        try:
+            if gh_owner and gh_repo:
+                repo_url = f"https://api.github.com/repos/{gh_owner}/{gh_repo}"
+                repo_resp = safe_http_get(repo_url, headers=api_headers, timeout=10, max_redirects=3, verify=True)
+                if repo_resp.status_code == 200:
+                    contents_resp = safe_http_get(
+                        f"{repo_url}/contents",
+                        headers=api_headers,
+                        timeout=10,
+                        max_redirects=3,
+                        verify=True,
+                    )
+                    if contents_resp.status_code == 404 and "empty" in (getattr(contents_resp, "text", "") or "").lower():
+                        return True
+                    if contents_resp.status_code == 200:
+                        try:
+                            contents_data = contents_resp.json()
+                            if isinstance(contents_data, list) and len(contents_data) == 0:
+                                return True
+                        except Exception:
+                            pass
+            elif gl_owner and gl_repo:
+                encoded = urllib.parse.quote(f"{gl_owner}/{gl_repo}", safe="")
+                gl_url = f"https://gitlab.com/api/v4/projects/{encoded}"
+                gl_resp = safe_http_get(gl_url, headers=api_headers, timeout=10, max_redirects=3, verify=True)
+                if gl_resp.status_code == 200:
+                    try:
+                        if gl_resp.json().get("empty_repo") is True:
+                            return True
+                    except Exception:
+                        pass
+            elif bb_owner and bb_repo:
+                bb_url = f"https://api.bitbucket.org/2.0/repositories/{bb_owner}/{bb_repo}/src"
+                bb_resp = safe_http_get(bb_url, headers=api_headers, timeout=10, max_redirects=3, verify=True)
+                if bb_resp.status_code == 200:
+                    try:
+                        values = bb_resp.json().get("values")
+                        if isinstance(values, list) and len(values) == 0:
+                            return True
+                    except Exception:
+                        pass
+        except Exception:
+            return False
+        return False
+
+    @classmethod
     def download_repo_archive(cls, git_url: str, branch: Optional[str] = None, dest_dir: Optional[str] = None) -> str:
         """
         Downloads a remote git repository archive directly via HTTPS and extracts it.
@@ -179,15 +239,17 @@ class RepoFetcher:
         if cleaned.endswith(".git"):
             cleaned = cleaned[:-4]
 
-        # Extract owner and repo for GitHub
+        # Extract owner and repo for GitHub, GitLab, or Bitbucket
+        owner, repo = None, None
+        gl_owner, gl_repo = None, None
+        bb_owner, bb_repo = None, None
+
         github_match = re.search(r"github\.com[/:]([^/]+)/([^/\?#]+)", cleaned)
         if not github_match and re.match(r"^[a-zA-Z0-9_\-]+/[a-zA-Z0-9_\-\.]+$", cleaned):
             parts = cleaned.split("/")
             owner, repo = parts[0], parts[1]
         elif github_match:
             owner, repo = github_match.group(1), github_match.group(2)
-        else:
-            owner, repo = None, None
 
         download_urls = []
         nocache_param = f"_nocache={int(time.time())}"
@@ -268,6 +330,16 @@ class RepoFetcher:
                     last_error = str(e)
 
             if not download_success:
+                if cls._is_remote_repo_blank(
+                    gh_owner=owner,
+                    gh_repo=repo,
+                    gl_owner=gl_owner,
+                    gl_repo=gl_repo,
+                    bb_owner=bb_owner,
+                    bb_repo=bb_repo,
+                ):
+                    os.makedirs(dest_dir, exist_ok=True)
+                    return dest_dir
                 cls.safe_cleanup(dest_dir)
                 raise RuntimeError(
                     f"Failed to download repository archive for '{git_url}'. "
