@@ -893,6 +893,11 @@
             <i class="fa-solid fa-key text-indigo-400 text-[11px]"></i>
             <span class="hidden sm:inline">Password</span>
           </button>
+          <button data-sc-click="h_208" id="headerSettingsBtn" title="Settings: MFA, Password, Themes &amp; Account Deletion"
+            class="p-1.5 px-2.5 rounded-xl text-xs font-semibold text-slate-300 hover:text-white bg-surface-900/90 hover:bg-purple-500/15 border border-slate-700/80 hover:border-purple-500/40 transition-all flex items-center gap-1">
+            <i class="fa-solid fa-gear text-purple-400 text-[11px]"></i>
+            <span class="hidden sm:inline">Settings</span>
+          </button>
           <button data-sc-click="h_10" title="Sign Out of ShieldCI"
             class="p-1.5 px-2.5 rounded-xl text-xs font-semibold text-slate-400 hover:text-rose-400 bg-surface-900/90 hover:bg-rose-500/10 border border-slate-700/80 hover:border-rose-500/30 transition-all flex items-center gap-1">
             <i class="fa-solid fa-arrow-right-from-bracket text-[11px]"></i>
@@ -2117,6 +2122,10 @@ python -m app.cli db postgresql://readonly:pass@db.internal:5432/app</code></pre
             class="px-3.5 py-1.5 rounded-xl text-xs font-semibold text-slate-400 hover:text-slate-200 hover:bg-surface-850 transition-all flex items-center gap-2">
             <i class="fa-solid fa-circle-nodes text-purple-400"></i> <span>User Portal &amp; History</span>
           </button>
+          <button data-sc-click="h_209" id="userSubTab-settings"
+            class="px-3.5 py-1.5 rounded-xl text-xs font-semibold text-slate-400 hover:text-slate-200 hover:bg-surface-850 transition-all flex items-center gap-2">
+            <i class="fa-solid fa-gear text-indigo-400"></i> <span>Settings</span>
+          </button>
         </div>
 
         <div id="userSectionHeaderStatus" class="flex items-center gap-2 text-xs font-mono self-start md:self-auto">
@@ -2665,122 +2674,6 @@ python -m app.cli db postgresql://readonly:pass@db.internal:5432/app</code></pre
             </form>
           </div>
 
-          <!-- User Section In-Page Password Change & Credentials Security Card -->
-          <div id="userSectionPasswordCard"
-            class="hidden p-6 rounded-2xl bg-surface-950/80 border border-indigo-500/30 shadow-xl space-y-4 mb-6">
-            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-800 pb-3">
-              <div class="flex items-center gap-3">
-                <div
-                  class="w-9 h-9 rounded-xl bg-indigo-600/20 text-indigo-400 border border-indigo-500/30 flex items-center justify-center">
-                  <i class="fa-solid fa-key text-sm"></i>
-                </div>
-                <div>
-                  <h3 class="text-sm font-bold text-white flex items-center gap-2">
-                    Account Security &bull; Change Password
-                  </h3>
-                  <p class="text-xs text-slate-400">Update your account password. Changes apply immediately with session
-                    rotation.</p>
-                </div>
-              </div>
-              <div class="flex items-center gap-2">
-                <span
-                  class="text-[11px] font-mono text-emerald-400 bg-emerald-500/10 px-2.5 py-1 rounded-full border border-emerald-500/20 font-semibold">
-                  <i class="fa-solid fa-shield-check mr-1"></i> Secure Credential Update
-                </span>
-              </div>
-            </div>
-
-            <form id="userPortalPasswordForm" data-sc-submit="h_63" class="space-y-4">
-              <input type="text" autocomplete="username" class="hidden" aria-hidden="true" tabindex="-1" value="">
-              <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div>
-                  <label class="block text-xs font-semibold text-slate-300 mb-1">Current Password <span
-                      class="text-rose-400">*</span></label>
-                  <div class="relative">
-                    <input type="password" id="userPortalCurrentPw" required placeholder="••••••••" autocomplete="current-password"
-                      class="w-full bg-surface-900 border border-slate-700/80 rounded-xl px-3.5 py-2 text-xs text-white focus:outline-none focus:border-indigo-500 font-mono pr-9">
-                    <button type="button"
-                      data-sc-click="h_64"
-                      class="absolute right-2.5 top-2 text-slate-400 hover:text-slate-200 text-xs">
-                      <i id="eyeIconUserPortalCurrent" class="fa-solid fa-eye"></i>
-                    </button>
-                  </div>
-                </div>
-                <div>
-                  <label class="block text-xs font-semibold text-slate-300 mb-1">New Password (min 8 chars) <span
-                      class="text-rose-400">*</span></label>
-                  <div class="relative">
-                    <input type="password" id="userPortalNewPw" required minlength="8" placeholder="••••••••" autocomplete="new-password"
-                      class="w-full bg-surface-900 border border-slate-700/80 rounded-xl px-3.5 py-2 text-xs text-white focus:outline-none focus:border-indigo-500 font-mono pr-9">
-                    <button type="button" data-sc-click="h_65"
-                      class="absolute right-2.5 top-2 text-slate-400 hover:text-slate-200 text-xs">
-                      <i id="eyeIconUserPortalNew" class="fa-solid fa-eye"></i>
-                    </button>
-                  </div>
-                </div>
-                <div>
-                  <label class="block text-xs font-semibold text-slate-300 mb-1">Confirm New Password <span
-                      class="text-rose-400">*</span></label>
-                  <div class="relative">
-                    <input type="password" id="userPortalConfirmPw" required minlength="8" placeholder="••••••••" autocomplete="new-password"
-                      class="w-full bg-surface-900 border border-slate-700/80 rounded-xl px-3.5 py-2 text-xs text-white focus:outline-none focus:border-indigo-500 font-mono pr-9">
-                    <button type="button"
-                      data-sc-click="h_66"
-                      class="absolute right-2.5 top-2 text-slate-400 hover:text-slate-200 text-xs">
-                      <i id="eyeIconUserPortalConfirm" class="fa-solid fa-eye"></i>
-                    </button>
-                  </div>
-                </div>
-              </div>
-
-              <div class="flex items-center justify-between pt-1 flex-wrap gap-2">
-                <div class="flex items-center gap-3 flex-wrap">
-                  <span class="text-[11px] text-slate-400"><i class="fa-solid fa-circle-info text-indigo-400 mr-1"></i>
-                    Passwords must be at least 8 characters. Session token will rotate automatically.</span>
-                  <button type="button" data-sc-click="h_207"
-                    class="text-[11px] text-amber-400 hover:text-amber-300 font-semibold underline underline-offset-2 flex items-center gap-1">
-                    <i class="fa-solid fa-key text-[10px]"></i> Reset via Verification Code
-                  </button>
-                </div>
-                <button id="userPortalPwBtn" type="submit"
-                  class="px-5 py-2 rounded-xl font-bold text-xs bg-gradient-to-r from-indigo-600 to-indigo-500 hover:from-indigo-500 hover:to-indigo-400 text-white shadow-md shadow-indigo-600/30 transition flex items-center gap-1.5">
-                  <i class="fa-solid fa-key"></i> Update Password
-                </button>
-              </div>
-            </form>
-          </div>
-
-          <!-- User Section Theme & Display Preferences Card -->
-          <div id="userThemeSettingsCard"
-            class="p-6 rounded-2xl bg-surface-950/80 border border-indigo-500/30 shadow-xl space-y-4 mb-6">
-            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-800 pb-3">
-              <div class="flex items-center gap-3">
-                <div
-                  class="w-9 h-9 rounded-xl bg-purple-600/20 text-purple-400 border border-purple-500/30 flex items-center justify-center text-sm shadow">
-                  <i class="fa-solid fa-palette"></i>
-                </div>
-                <div>
-                  <h3 class="text-sm font-bold text-white flex items-center gap-2">
-                    User Workspace Theme &amp; Display Preferences
-                  </h3>
-                  <p class="text-xs text-slate-400">Personalize your ShieldCI audit workspace with cybersecurity dark
-                    modes, terminal themes, or daylight mode.</p>
-                </div>
-              </div>
-              <div class="flex items-center gap-2">
-                <span id="userCurrentThemeBadge"
-                  class="text-[11px] font-mono text-emerald-400 bg-emerald-500/10 px-2.5 py-1 rounded-full border border-emerald-500/20 font-semibold flex items-center gap-1.5">
-                  <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span> Active Theme: Cyber Midnight
-                </span>
-              </div>
-            </div>
-
-            <!-- Dynamic Theme Grid -->
-            <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3" id="userThemeGrid">
-              <!-- Dynamically populated by renderThemeGrid -->
-            </div>
-          </div>
-
           <!-- 3-in-1 Simple Target Input Widget -->
           <div class="space-y-5">
             <!-- Target Type Selector -->
@@ -2982,6 +2875,238 @@ python -m app.cli db postgresql://readonly:pass@db.internal:5432/app</code></pre
             </div>
           </section>
 
+        </div>
+      </div>
+
+      <!-- Subpanel 5: User Settings (MFA, Password Change, Theme Preferences & Account Deletion) -->
+      <div id="userSubPanel-settings" class="hidden space-y-6">
+        <!-- Settings Header Banner -->
+        <div
+          class="glass-card rounded-2xl p-6 sm:p-8 shadow-2xl relative overflow-hidden border border-indigo-500/30 flex flex-col md:flex-row md:items-center justify-between gap-4">
+          <div>
+            <div class="flex items-center gap-2 mb-1">
+              <span
+                class="px-2.5 py-0.5 rounded-full text-[10px] font-mono font-bold uppercase bg-indigo-500/20 text-indigo-300 border border-indigo-500/40 tracking-wider">
+                <i class="fa-solid fa-gear text-[9px] mr-1"></i> User Settings
+              </span>
+              <span class="text-xs text-slate-500">&bull; MFA &bull; Password &bull; Themes &bull; Account</span>
+            </div>
+            <h2 class="text-xl font-bold text-white flex items-center gap-2.5">
+              <i class="fa-solid fa-sliders text-indigo-400"></i> Account &amp; Workspace Settings
+            </h2>
+            <p class="text-sm text-slate-400 mt-1">
+              Configure Two-Factor Authentication (MFA), update your password, switch workspace themes, or permanently delete your account.
+            </p>
+          </div>
+          <div class="flex items-center gap-2">
+            <button type="button" data-sc-click="h_213" id="userMfaRefreshBtn"
+              class="px-3.5 py-2 rounded-xl text-xs font-semibold text-slate-200 hover:text-white bg-surface-850 hover:bg-surface-800 border border-slate-700/80 transition flex items-center gap-1.5 shadow-sm">
+              <i class="fa-solid fa-rotate text-indigo-400"></i> Refresh Security Status
+            </button>
+          </div>
+        </div>
+
+        <!-- Guest Sign-In Prompt inside User Settings -->
+        <div id="userSettingsGuestPrompt"
+          class="p-6 rounded-2xl bg-surface-950/80 border border-indigo-500/30 shadow-xl flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div class="flex items-center gap-3.5">
+            <div
+              class="w-11 h-11 rounded-xl bg-indigo-500/15 text-indigo-400 border border-indigo-500/30 flex items-center justify-center text-lg shrink-0">
+              <i class="fa-solid fa-user-lock"></i>
+            </div>
+            <div>
+              <h3 class="text-sm font-bold text-white">Sign in to manage account security settings</h3>
+              <p class="text-xs text-slate-400 mt-0.5">
+                Multi-Factor Authentication (MFA), password updates, and account deletion require an authenticated ShieldCI session.
+              </p>
+            </div>
+          </div>
+          <div class="flex items-center gap-2 shrink-0">
+            <button type="button" data-sc-click="h_7"
+              class="px-4 py-2 rounded-xl text-xs font-semibold text-slate-200 bg-surface-900 hover:bg-surface-850 border border-slate-700 transition flex items-center gap-1.5">
+              <i class="fa-solid fa-arrow-right-to-bracket text-indigo-400"></i> Sign In
+            </button>
+            <button type="button" data-sc-click="h_8"
+              class="px-4 py-2 rounded-xl text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-500 shadow-md shadow-indigo-600/30 transition flex items-center gap-1.5">
+              <i class="fa-solid fa-user-plus"></i> Sign Up
+            </button>
+          </div>
+        </div>
+
+        <!-- User Section: Multi-Factor Authentication (MFA / 2FA) Card -->
+        <div id="userSettingsMfaCard"
+          class="hidden p-6 rounded-2xl bg-surface-950/80 border border-amber-500/30 shadow-xl space-y-5">
+          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-800 pb-3">
+            <div class="flex items-center gap-3">
+              <div
+                class="w-9 h-9 rounded-xl bg-amber-500/20 text-amber-400 border border-amber-500/30 flex items-center justify-center">
+                <i class="fa-solid fa-shield-halved text-sm"></i>
+              </div>
+              <div>
+                <h3 class="text-sm font-bold text-white flex items-center gap-2">
+                  Multi-Factor Authentication (MFA / 2FA)
+                </h3>
+                <p class="text-xs text-slate-400">
+                  Protect your account with TOTP authenticator codes (RFC 6238) and single-use backup recovery codes.
+                </p>
+              </div>
+            </div>
+            <span id="userMfaBadge"
+              class="px-3 py-1 rounded-full text-xs font-bold font-mono bg-slate-800 text-slate-400 border border-slate-700 self-start sm:self-auto">
+              <i class="fa-solid fa-spinner fa-spin mr-1"></i> Checking...
+            </span>
+          </div>
+
+          <div id="userMfaDetailsBox"
+            class="p-4 rounded-xl bg-surface-900/80 border border-slate-800 text-xs text-slate-400">
+            Querying MFA security state...
+          </div>
+
+          <div id="userMfaActionRow"
+            class="flex items-center justify-between gap-3 flex-wrap pt-1">
+            <!-- Populated dynamically by loadUserMfa() -->
+          </div>
+        </div>
+
+        <!-- User Section: Change Password Card -->
+        <div id="userSectionPasswordCard"
+          class="hidden p-6 rounded-2xl bg-surface-950/80 border border-indigo-500/30 shadow-xl space-y-4">
+          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-800 pb-3">
+            <div class="flex items-center gap-3">
+              <div
+                class="w-9 h-9 rounded-xl bg-indigo-600/20 text-indigo-400 border border-indigo-500/30 flex items-center justify-center">
+                <i class="fa-solid fa-key text-sm"></i>
+              </div>
+              <div>
+                <h3 class="text-sm font-bold text-white flex items-center gap-2">
+                  Account Security &bull; Change Password
+                </h3>
+                <p class="text-xs text-slate-400">Update your account password. Changes apply immediately with session
+                  rotation.</p>
+              </div>
+            </div>
+            <div class="flex items-center gap-2">
+              <span
+                class="text-[11px] font-mono text-emerald-400 bg-emerald-500/10 px-2.5 py-1 rounded-full border border-emerald-500/20 font-semibold">
+                <i class="fa-solid fa-shield-check mr-1"></i> Secure Credential Update
+              </span>
+            </div>
+          </div>
+
+          <form id="userPortalPasswordForm" data-sc-submit="h_63" class="space-y-4">
+            <input type="text" autocomplete="username" class="hidden" aria-hidden="true" tabindex="-1" value="">
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div>
+                <label class="block text-xs font-semibold text-slate-300 mb-1">Current Password <span
+                    class="text-rose-400">*</span></label>
+                <div class="relative">
+                  <input type="password" id="userPortalCurrentPw" required placeholder="••••••••" autocomplete="current-password"
+                    class="w-full bg-surface-900 border border-slate-700/80 rounded-xl px-3.5 py-2 text-xs text-white focus:outline-none focus:border-indigo-500 font-mono pr-9">
+                  <button type="button"
+                    data-sc-click="h_64"
+                    class="absolute right-2.5 top-2 text-slate-400 hover:text-slate-200 text-xs">
+                    <i id="eyeIconUserPortalCurrent" class="fa-solid fa-eye"></i>
+                  </button>
+                </div>
+              </div>
+              <div>
+                <label class="block text-xs font-semibold text-slate-300 mb-1">New Password (min 8 chars) <span
+                    class="text-rose-400">*</span></label>
+                <div class="relative">
+                  <input type="password" id="userPortalNewPw" required minlength="8" placeholder="••••••••" autocomplete="new-password"
+                    class="w-full bg-surface-900 border border-slate-700/80 rounded-xl px-3.5 py-2 text-xs text-white focus:outline-none focus:border-indigo-500 font-mono pr-9">
+                  <button type="button" data-sc-click="h_65"
+                    class="absolute right-2.5 top-2 text-slate-400 hover:text-slate-200 text-xs">
+                    <i id="eyeIconUserPortalNew" class="fa-solid fa-eye"></i>
+                  </button>
+                </div>
+              </div>
+              <div>
+                <label class="block text-xs font-semibold text-slate-300 mb-1">Confirm New Password <span
+                    class="text-rose-400">*</span></label>
+                <div class="relative">
+                  <input type="password" id="userPortalConfirmPw" required minlength="8" placeholder="••••••••" autocomplete="new-password"
+                    class="w-full bg-surface-900 border border-slate-700/80 rounded-xl px-3.5 py-2 text-xs text-white focus:outline-none focus:border-indigo-500 font-mono pr-9">
+                  <button type="button"
+                    data-sc-click="h_66"
+                    class="absolute right-2.5 top-2 text-slate-400 hover:text-slate-200 text-xs">
+                    <i id="eyeIconUserPortalConfirm" class="fa-solid fa-eye"></i>
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div class="flex items-center justify-between pt-1 flex-wrap gap-2">
+              <div class="flex items-center gap-3 flex-wrap">
+                <span class="text-[11px] text-slate-400"><i class="fa-solid fa-circle-info text-indigo-400 mr-1"></i>
+                  Passwords must be at least 8 characters. Session token will rotate automatically.</span>
+                <button type="button" data-sc-click="h_207"
+                  class="text-[11px] text-amber-400 hover:text-amber-300 font-semibold underline underline-offset-2 flex items-center gap-1">
+                  <i class="fa-solid fa-key text-[10px]"></i> Reset via Verification Code
+                </button>
+              </div>
+              <button id="userPortalPwBtn" type="submit"
+                class="px-5 py-2 rounded-xl font-bold text-xs bg-gradient-to-r from-indigo-600 to-indigo-500 hover:from-indigo-500 hover:to-indigo-400 text-white shadow-md shadow-indigo-600/30 transition flex items-center gap-1.5">
+                <i class="fa-solid fa-key"></i> Update Password
+              </button>
+            </div>
+          </form>
+        </div>
+
+        <!-- User Section: Theme & Display Preferences Card -->
+        <div id="userThemeSettingsCard"
+          class="p-6 rounded-2xl bg-surface-950/80 border border-indigo-500/30 shadow-xl space-y-4">
+          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-800 pb-3">
+            <div class="flex items-center gap-3">
+              <div
+                class="w-9 h-9 rounded-xl bg-purple-600/20 text-purple-400 border border-purple-500/30 flex items-center justify-center text-sm shadow">
+                <i class="fa-solid fa-palette"></i>
+              </div>
+              <div>
+                <h3 class="text-sm font-bold text-white flex items-center gap-2">
+                  User Workspace Theme &amp; Display Preferences
+                </h3>
+                <p class="text-xs text-slate-400">Personalize your ShieldCI audit workspace with cybersecurity dark
+                  modes, terminal themes, or daylight mode.</p>
+              </div>
+            </div>
+            <div class="flex items-center gap-2">
+              <span id="userCurrentThemeBadge"
+                class="text-[11px] font-mono text-emerald-400 bg-emerald-500/10 px-2.5 py-1 rounded-full border border-emerald-500/20 font-semibold flex items-center gap-1.5">
+                <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span> Active Theme: Cyber Midnight
+              </span>
+            </div>
+          </div>
+
+          <!-- Dynamic Theme Grid -->
+          <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3" id="userThemeGrid">
+            <!-- Dynamically populated by renderThemeGrid -->
+          </div>
+        </div>
+
+        <!-- User Section: Danger Zone / Permanent Account Deletion -->
+        <div id="userDeleteAccountCard"
+          class="hidden p-6 rounded-2xl bg-rose-950/30 border border-rose-500/30 shadow-xl space-y-4">
+          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div class="flex items-start gap-3">
+              <div
+                class="w-9 h-9 rounded-xl bg-rose-500/20 text-rose-400 border border-rose-500/30 flex items-center justify-center shrink-0">
+                <i class="fa-solid fa-user-xmark text-sm"></i>
+              </div>
+              <div>
+                <h3 class="text-sm font-bold text-rose-200 flex items-center gap-2">
+                  Danger Zone &bull; Delete Account
+                </h3>
+                <p class="text-xs text-rose-300 mt-1">
+                  Permanently remove your ShieldCI account, saved scan history, scheduled audits, and API access tokens. This action cannot be undone.
+                </p>
+              </div>
+            </div>
+            <button type="button" id="openDeleteAccountBtn" data-sc-click="h_210"
+              class="px-4 py-2 rounded-xl text-xs font-bold text-white bg-gradient-to-r from-rose-600 to-rose-500 hover:from-rose-500 hover:to-rose-400 shadow-md shadow-rose-600/30 border border-rose-400/40 transition flex items-center gap-2 shrink-0 cursor-pointer">
+              <i class="fa-solid fa-trash-can"></i> Delete My Account
+            </button>
+          </div>
         </div>
       </div>
 
@@ -4610,6 +4735,23 @@ python -m app.cli db postgresql://readonly:pass@db.internal:5432/app</code></pre
                         class="text-indigo-300 font-mono">curl -H "Authorization: Bearer &lt;TOKEN&gt;" http://127.0.0.1:8000/api/scans</code>
                     </p>
                   </div>
+                </div>
+
+                <!-- Danger Zone: Account Deletion -->
+                <div id="adminAccountDeleteCard"
+                  class="glass-card rounded-2xl p-6 sm:p-8 border border-rose-500/30 bg-rose-950/30 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                  <div>
+                    <h3 class="text-base font-bold text-rose-200 flex items-center gap-2">
+                      <i class="fa-solid fa-user-xmark text-rose-400"></i> Danger Zone &bull; Delete Account
+                    </h3>
+                    <p class="text-xs text-rose-300 mt-1">
+                      Permanently delete your ShieldCI account, scan history, schedules, and personal access tokens.
+                    </p>
+                  </div>
+                  <button type="button" data-sc-click="h_210"
+                    class="px-4 py-2 rounded-xl text-xs font-bold text-white bg-gradient-to-r from-rose-600 to-rose-500 hover:from-rose-500 hover:to-rose-400 shadow-md shadow-rose-600/30 border border-rose-400/40 transition flex items-center gap-2 shrink-0 cursor-pointer">
+                    <i class="fa-solid fa-trash-can"></i> Delete Account
+                  </button>
                 </div>
               </div>
             </div>
@@ -6792,14 +6934,13 @@ jobs:
           class="hidden p-3 rounded-xl text-xs bg-rose-500/10 text-rose-300 border border-rose-500/30 font-medium">
         </div>
 
-        <div class="p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-300 text-xs leading-relaxed">
+        <div id="mfaDisableWarningText" class="p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-300 text-xs leading-relaxed">
           <i class="fa-solid fa-triangle-exclamation mr-1.5 text-amber-400"></i>
-          Disabling two-factor authentication significantly reduces administrator account security. You will only need
-          your password to access governance controls.
+          Disabling two-factor authentication reduces your account security. You will only need your password to sign in.
         </div>
 
         <div class="space-y-1.5">
-          <label for="adminMfaDisablePassword" class="text-xs font-semibold text-slate-300 block">Current Administrator
+          <label for="adminMfaDisablePassword" id="mfaDisablePasswordLabel" class="text-xs font-semibold text-slate-300 block">Current Account
             Password</label>
           <input type="password" id="adminMfaDisablePassword" placeholder="••••••••" required
             autocomplete="current-password"
@@ -6945,6 +7086,78 @@ jobs:
           <button type="submit" id="mfaChallengeSubmitBtn"
             class="w-2/3 py-2.5 rounded-xl text-xs font-bold text-white bg-gradient-to-r from-indigo-600 via-indigo-500 to-indigo-600 hover:from-indigo-500 hover:to-indigo-400 shadow-lg shadow-indigo-600/30 border border-indigo-400/40 transition flex items-center justify-center gap-2 cursor-pointer">
             <i class="fa-solid fa-shield-check"></i> <span>Verify &amp; Sign In</span>
+          </button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal: Permanent Account Deletion Confirmation -->
+  <div id="deleteAccountModal"
+    class="hidden fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md transition-all duration-300">
+    <div
+      class="glass-card rounded-2xl w-full max-w-md border border-rose-500/40 shadow-2xl overflow-hidden flex flex-col relative">
+      <div
+        class="px-6 py-4 border-b border-slate-800 flex items-center justify-between bg-surface-950/90 relative z-10">
+        <div class="flex items-center gap-3">
+          <div
+            class="w-10 h-10 rounded-xl bg-rose-500/20 text-rose-400 border border-rose-500/30 flex items-center justify-center text-lg font-bold">
+            <i class="fa-solid fa-user-xmark"></i>
+          </div>
+          <div>
+            <h3 class="text-base font-bold text-white tracking-tight">Delete Account Permanently</h3>
+            <p class="text-xs text-slate-400">This action cannot be reversed</p>
+          </div>
+        </div>
+        <button type="button" data-sc-click="h_211"
+          class="w-8 h-8 rounded-lg bg-surface-900 text-slate-400 hover:text-white hover:bg-surface-850 flex items-center justify-center transition-all cursor-pointer">
+          <i class="fa-solid fa-xmark"></i>
+        </button>
+      </div>
+
+      <form id="deleteAccountForm" data-sc-submit="h_212" class="p-6 space-y-4 bg-surface-950/95 relative z-10">
+        <input type="text" autocomplete="username" class="hidden" aria-hidden="true" tabindex="-1" value="">
+        <div id="deleteAccountAlert"
+          class="hidden p-3 rounded-xl text-xs bg-rose-500/10 text-rose-300 border border-rose-500/30 font-medium">
+        </div>
+
+        <div class="p-3.5 rounded-xl bg-rose-950/40 border border-rose-500/30 text-rose-200 text-xs leading-relaxed">
+          <i class="fa-solid fa-triangle-exclamation mr-1.5 text-rose-400"></i>
+          Deleting account <span id="deleteAccountEmailTarget" class="font-mono font-bold text-white"></span> permanently erases your profile, saved scan reports, schedules, and API tokens.
+        </div>
+
+        <div>
+          <label for="deleteAccountConfirmInput" class="block text-xs font-semibold text-slate-300 mb-1.5">
+            Type <code class="font-mono text-rose-300">DELETE</code> to confirm <span class="text-rose-400">*</span>
+          </label>
+          <input type="text" id="deleteAccountConfirmInput" required placeholder="DELETE" autocomplete="off"
+            class="w-full bg-surface-900 border border-slate-700/80 rounded-xl px-3.5 py-2.5 text-xs text-white focus:outline-none focus:border-rose-500 font-mono uppercase" />
+        </div>
+
+        <div>
+          <label for="deleteAccountPassword" class="block text-xs font-semibold text-slate-300 mb-1.5">
+            Current Account Password <span class="text-rose-400">*</span>
+          </label>
+          <input type="password" id="deleteAccountPassword" required placeholder="••••••••" autocomplete="current-password"
+            class="w-full bg-surface-900 border border-slate-700/80 rounded-xl px-3.5 py-2.5 text-xs text-white focus:outline-none focus:border-rose-500 font-mono" />
+        </div>
+
+        <div id="deleteAccountMfaWrapper" class="hidden">
+          <label for="deleteAccountMfaCode" class="block text-xs font-semibold text-amber-300 mb-1.5">
+            2FA Authenticator or Recovery Code <span class="text-rose-400">*</span>
+          </label>
+          <input type="text" id="deleteAccountMfaCode" placeholder="6-digit code or backup code" autocomplete="one-time-code"
+            class="w-full bg-surface-900 border border-amber-500/40 rounded-xl px-3.5 py-2.5 text-xs text-white focus:outline-none focus:border-amber-400 font-mono" />
+        </div>
+
+        <div class="flex items-center justify-end gap-2.5 pt-3 border-t border-slate-800">
+          <button type="button" data-sc-click="h_211"
+            class="px-4 py-2 rounded-xl text-xs font-semibold text-slate-300 hover:text-white bg-surface-900 hover:bg-surface-850 border border-slate-700 transition cursor-pointer">
+            Cancel
+          </button>
+          <button type="submit" id="deleteAccountSubmitBtn"
+            class="px-5 py-2 rounded-xl text-xs font-bold text-white bg-gradient-to-r from-rose-600 to-rose-500 hover:from-rose-500 hover:to-rose-400 shadow-md shadow-rose-600/30 border border-rose-400/40 transition flex items-center gap-1.5 cursor-pointer">
+            <i class="fa-solid fa-trash-can"></i> <span>Permanently Delete</span>
           </button>
         </div>
       </form>

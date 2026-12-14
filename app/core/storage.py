@@ -797,11 +797,16 @@ class SQLiteStorageAdapter:
             row = cursor.fetchone()
             if not row:
                 return False
-            user_email = row[0]
-            cursor.execute("DELETE FROM schedules WHERE user_email = ?", (user_email,))
+            user_email = (row[0] or "").strip().lower()
+            if user_email:
+                cursor.execute("DELETE FROM schedules WHERE LOWER(user_email) = ?", (user_email,))
+                cursor.execute("DELETE FROM scans WHERE LOWER(user_email) = ?", (user_email,))
             cursor.execute("DELETE FROM users WHERE id = ?", (user_id,))
+            deleted = cursor.rowcount > 0
             conn.commit()
-            return cursor.rowcount > 0
+        if deleted and user_email:
+            self.clear_login_failures_for_email(user_email)
+        return deleted
 
     def get_system_settings(self, defaults: Dict[str, Any]) -> Dict[str, Any]:
         merged = dict(defaults)
@@ -1838,12 +1843,18 @@ class PostgresStorageAdapter:
                 row = cursor.fetchone()
                 if not row:
                     return False
-                user_email = row["email"] if isinstance(row, dict) else row[0]
-                cursor.execute("DELETE FROM schedules WHERE user_email = %s", (user_email,))
+                raw_email = row["email"] if isinstance(row, dict) else row[0]
+                user_email = (raw_email or "").strip().lower()
+                if user_email:
+                    cursor.execute("DELETE FROM schedules WHERE LOWER(user_email) = %s", (user_email,))
+                    cursor.execute("DELETE FROM scans WHERE LOWER(user_email) = %s", (user_email,))
                 cursor.execute("DELETE FROM users WHERE id = %s", (user_id,))
                 rc = cursor.rowcount
             conn.commit()
-            return rc > 0
+        deleted = rc > 0
+        if deleted and user_email:
+            self.clear_login_failures_for_email(user_email)
+        return deleted
 
     def get_system_settings(self, defaults: Dict[str, Any]) -> Dict[str, Any]:
         merged = dict(defaults)

@@ -44,7 +44,7 @@ from app.models.schemas import (
 )
 from app.models.auth_schemas import (
     UserSignupRequest, UserLoginRequest, UserResponse, AuthTokenResponse,
-    UserProfileUpdateRequest, PasswordChangeRequest, UserRoleUpdateRequest,
+    UserProfileUpdateRequest, PasswordChangeRequest, AccountDeleteRequest, UserRoleUpdateRequest,
     AdminCreateUserRequest, UserListResponse, MfaSetupResponse, MfaEnableRequest,
     MfaDisableRequest, MfaVerifyRequest, MfaStatusResponse, MfaPolicyUpdateRequest,
     UserScansResponse,
@@ -1649,6 +1649,82 @@ async def change_password(
     }
 
 
+def _verify_user_mfa_challenge_code(user_id: str, mfa_code: Optional[str], missing_detail: str) -> bool:
+    """Verifies TOTP or single-use recovery code for an MFA-enabled user."""
+    if not mfa_code or not mfa_code.strip():
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail=missing_detail
+        )
+    mfa_creds = storage.get_user_mfa_credentials(user_id)
+    if not mfa_creds:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="MFA credentials could not be verified."
+        )
+    mfa_clean = mfa_code.strip()
+    digits_only = mfa_clean.replace(" ", "").replace("-", "")
+    if len(digits_only) == 6 and digits_only.isdigit():
+        if verify_totp_code(mfa_creds["mfa_secret"], digits_only):
+            return True
+    matched, matched_hash = verify_recovery_code(mfa_clean, mfa_creds.get("recovery_codes", []))
+    if matched and matched_hash:
+        storage.consume_user_recovery_code(user_id, matched_hash)
+        return True
+    return False
+
+
+@app.delete("/api/auth/account")
+@app.delete("/api/auth/me")
+async def delete_own_account(
+    req: AccountDeleteRequest,
+    current_user: UserResponse = Depends(get_current_user)
+):
+    """Permanently deletes the authenticated user's own account after password (and MFA if enabled) verification."""
+    raw_user = storage.get_user_by_email(current_user.email)
+    if not raw_user:
+        raise HTTPException(status_code=404, detail="User not found.")
+
+    if (
+        current_user.email.strip().lower() in settings.ALLOWED_ADMIN_EMAILS
+        and os.getenv("SHIELDCI_ADMIN_PASSWORD", "").strip()
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Server-configured platform owner accounts cannot be self-deleted while SHIELDCI_ADMIN_PASSWORD is active."
+        )
+
+    if not verify_password(req.password, raw_user["password_hash"], raw_user["salt"]):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Incorrect account password."
+        )
+
+    if bool(raw_user.get("mfa_enabled")) or getattr(current_user, "mfa_enabled", False):
+        if not _verify_user_mfa_challenge_code(
+            current_user.id,
+            req.mfa_code,
+            missing_detail="Multi-Factor Authentication (MFA) code or recovery code is required to delete your account."
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid Multi-Factor Authentication (MFA) code or recovery code."
+            )
+
+    deleted = storage.delete_user(current_user.id)
+    if not deleted:
+        raise HTTPException(status_code=500, detail="Failed to delete user account.")
+
+    storage.clear_login_failures_for_email(current_user.email)
+    storage.refresh()
+
+    return {
+        "status": "success",
+        "message": f"Account '{current_user.email}' has been permanently deleted.",
+        "deleted_id": current_user.id
+    }
+
+
 def _send_password_reset_email(to_email: str, reset_code: str, account_type_label: str) -> None:
     """Sends a password reset verification code over configured SMTP."""
     smtp_host = os.getenv("SMTP_HOST", "").strip()
@@ -1853,29 +1929,11 @@ async def confirm_password_reset(req: PasswordResetConfirmRequest):
 
     # If MFA is active on account, MFA verification is mandatory (no omission bypass)
     if getattr(user_record, "mfa_enabled", False):
-        if not req.mfa_code or not req.mfa_code.strip():
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Multi-Factor Authentication (MFA) code or recovery code is required to complete password reset."
-            )
-        mfa_creds = storage.get_user_mfa_credentials(user_id)
-        if not mfa_creds:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="MFA credentials could not be verified."
-            )
-        mfa_valid = False
-        mfa_clean = req.mfa_code.strip()
-        digits_only = mfa_clean.replace(" ", "").replace("-", "")
-        if len(digits_only) == 6 and digits_only.isdigit():
-            if verify_totp_code(mfa_creds["mfa_secret"], digits_only):
-                mfa_valid = True
-        if not mfa_valid:
-            matched, matched_hash = verify_recovery_code(mfa_clean, mfa_creds.get("recovery_codes", []))
-            if matched and matched_hash:
-                storage.consume_user_recovery_code(user_id, matched_hash)
-                mfa_valid = True
-        if not mfa_valid:
+        if not _verify_user_mfa_challenge_code(
+            user_id,
+            req.mfa_code,
+            missing_detail="Multi-Factor Authentication (MFA) code or recovery code is required to complete password reset."
+        ):
             storage.record_reset_token_failure(jti, exp_ts)
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,

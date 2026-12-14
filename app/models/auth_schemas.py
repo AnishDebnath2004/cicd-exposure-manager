@@ -85,6 +85,12 @@ class PasswordChangeRequest(BaseModel):
     new_password: str = Field(..., min_length=8, description="New password (minimum 8 characters)")
 
 
+class AccountDeleteRequest(BaseModel):
+    """Payload for permanent self-service account deletion."""
+    password: str = Field(..., min_length=1, description="Current account password for confirmation")
+    mfa_code: Optional[str] = Field(None, description="6-digit TOTP or recovery code if MFA is enabled")
+
+
 class UserRoleUpdateRequest(BaseModel):
     """Payload for updating a user's role and domain delegation (Admin only)."""
     role: Literal["admin", "developer", "user"] = Field(..., description="Target role: 'admin', 'developer', or 'user'")

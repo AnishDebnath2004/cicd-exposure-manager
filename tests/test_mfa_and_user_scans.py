@@ -27,13 +27,14 @@ from app.core.security import (
 )
 from app.models.auth_schemas import (
     UserResponse, UserLoginRequest, MfaEnableRequest, MfaDisableRequest,
-    MfaVerifyRequest, MfaPolicyUpdateRequest
+    MfaVerifyRequest, MfaPolicyUpdateRequest, AccountDeleteRequest
 )
 from app.main import (
     admin_list_users, admin_get_user_scans, login, verify_mfa_challenge,
     admin_get_mfa_status, admin_setup_mfa, admin_enable_mfa, admin_disable_mfa,
     admin_regenerate_recovery_codes, admin_reset_user_mfa, admin_get_mfa_policy,
-    admin_update_mfa_policy
+    admin_update_mfa_policy, user_get_mfa_status, user_setup_mfa, user_enable_mfa,
+    user_disable_mfa, user_regenerate_recovery_codes, delete_own_account
 )
 
 
@@ -233,3 +234,103 @@ def test_admin_mfa_lifecycle():
 
     # Clean up test user
     storage.delete_user(admin.id)
+
+
+def test_user_section_settings_mfa_and_account_deletion():
+    """
+    Verifies User Section Settings tab (MFA, Password Change, Theme Change, Account Deletion)
+    and self-service account deletion with password & MFA verification.
+    """
+    import uuid
+
+    # 1. Verify User Section UI exposes Settings tab, MFA card, Password Change, Theme Change, and Delete Account
+    base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    html = open(os.path.join(base_dir, "app", "static", "index.html"), encoding="utf-8").read()
+    js = open(os.path.join(base_dir, "app", "static", "app.js"), encoding="utf-8").read()
+
+    for dom_id in (
+        "userSubTab-settings",
+        "userSubPanel-settings",
+        "userSettingsMfaCard",
+        "userMfaBadge",
+        "userSectionPasswordCard",
+        "userPortalPasswordForm",
+        "userThemeSettingsCard",
+        "userThemeGrid",
+        "userDeleteAccountCard",
+        "deleteAccountModal",
+        "deleteAccountForm",
+    ):
+        assert f'id="{dom_id}"' in html, f"Missing User Settings / Delete DOM element: {dom_id}"
+
+    for fn_name in (
+        "updateUserSettingsUI",
+        "loadUserMfa",
+        "openMfaSetupModal",
+        "openDeleteAccountModal",
+        "submitDeleteAccount",
+    ):
+        assert f"function {fn_name}" in js, f"Missing JS controller: {fn_name}"
+
+    # 2. Verify regular user MFA enrollment, recovery regeneration, disable, and self-service deletion
+    test_email = f"user_settings_{uuid.uuid4().hex[:8]}@shieldci.local"
+    pw = "UserSecurePass#2026"
+    pw_hash, salt = hash_password(pw)
+    created = storage.create_user(
+        email=test_email,
+        password_hash=pw_hash,
+        salt=salt,
+        full_name="Settings Test User",
+        role="developer",
+        preferred_domain="domain_01",
+    )
+
+    try:
+        # User starts with MFA disabled
+        status_0 = asyncio.run(user_get_mfa_status(current_user=created))
+        assert status_0.mfa_enabled is False
+
+        # Setup & enable MFA via user endpoints
+        setup = asyncio.run(user_setup_mfa(current_user=created))
+        totp = generate_totp_code(setup.secret)
+        enable_res = asyncio.run(user_enable_mfa(
+            req=MfaEnableRequest(secret=setup.secret, code=totp, recovery_codes=setup.recovery_codes),
+            current_user=created,
+        ))
+        assert enable_res["status"] == "success"
+
+        regen = asyncio.run(user_regenerate_recovery_codes(current_user=created))
+        assert len(regen["recovery_codes"]) == 8
+
+        user_mfa_on = storage.get_user_by_id(created.id)
+        assert user_mfa_on is not None and user_mfa_on.mfa_enabled is True
+
+        # Wrong password during account deletion must fail with 400
+        with pytest.raises(HTTPException) as bad_pw_exc:
+            asyncio.run(delete_own_account(
+                req=AccountDeleteRequest(password="WrongPass!123", mfa_code=generate_totp_code(setup.secret)),
+                current_user=user_mfa_on,
+            ))
+        assert bad_pw_exc.value.status_code == 400
+
+        # Missing or invalid MFA code during account deletion must fail with 401
+        with pytest.raises(HTTPException) as missing_mfa_exc:
+            asyncio.run(delete_own_account(
+                req=AccountDeleteRequest(password=pw, mfa_code=None),
+                current_user=user_mfa_on,
+            ))
+        assert missing_mfa_exc.value.status_code == 401
+
+        # Valid password + MFA code permanently deletes the user account
+        del_res = asyncio.run(delete_own_account(
+            req=AccountDeleteRequest(password=pw, mfa_code=generate_totp_code(setup.secret)),
+            current_user=user_mfa_on,
+        ))
+        assert del_res["status"] == "success"
+        assert del_res["deleted_id"] == created.id
+        assert storage.get_user_by_id(created.id) is None
+        assert storage.get_user_by_email(test_email) is None
+    finally:
+        if storage.get_user_by_id(created.id):
+            storage.delete_user(created.id)
+

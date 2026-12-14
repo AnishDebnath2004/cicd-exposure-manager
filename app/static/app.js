@@ -23,7 +23,7 @@ let currentScanData = null;
         currentMainTab = 'admin';
       } else if (tabName === 'home') {
         currentMainTab = 'home';
-      } else if (['domain1', 'domain2', 'domain3', 'portal'].includes(tabName)) {
+      } else if (['domain1', 'domain2', 'domain3', 'portal', 'settings'].includes(tabName)) {
         currentMainTab = 'user';
         currentUserActiveSubTab = tabName;
       } else if (tabName === 'user') {
@@ -316,7 +316,7 @@ shieldci_audit:
 
     function switchUserSubTab(subTab, force = false) {
       currentUserActiveSubTab = subTab;
-      const subtabs = ['domain1', 'domain2', 'domain3', 'portal'];
+      const subtabs = ['domain1', 'domain2', 'domain3', 'portal', 'settings'];
       subtabs.forEach(s => {
         const panel = document.getElementById(`userSubPanel-${s}`);
         const btn = document.getElementById(`userSubTab-${s}`);
@@ -356,6 +356,8 @@ shieldci_audit:
         attachResultsToDomain('database');
       } else if (subTab === 'portal') {
         updateUserPortalUI();
+      } else if (subTab === 'settings') {
+        updateUserSettingsUI(true);
       }
 
       updateDomainLockUI();
@@ -2900,6 +2902,8 @@ shieldci_audit:
           if (mainContent) mainContent.classList.add('hidden');
         }
       }
+
+      updateUserSettingsUI(currentMainTab === 'user' && currentUserActiveSubTab === 'settings');
     }
 
     async function initAuth() {
@@ -3205,7 +3209,19 @@ shieldci_audit:
 
         setAuthState(data.access_token, data.user);
         closeAuthModal();
-        showToast(`Welcome back, ${data.user.full_name || data.user.email}!`, "success");
+        if (data.mfa_enrollment_required && !data.user?.mfa_enabled) {
+          showToast(data.message || "Platform policy requires MFA enrollment. Please configure 2FA now.", "warning");
+          if (data.user?.role === 'admin') {
+            switchNavTab('admin');
+            switchAdminSubTab('mfa');
+            openMfaSetupModal('admin');
+          } else {
+            switchNavTab('settings');
+            openMfaSetupModal('user');
+          }
+        } else {
+          showToast(`Welcome back, ${data.user.full_name || data.user.email}!`, "success");
+        }
       } catch (err) {
         showAuthAlert(`Network error: ${err.message}`, "error");
       } finally {
@@ -4853,7 +4869,31 @@ shieldci_audit:
         }
       }
 
-      // Synchronize theme grid in User Portal
+      // Synchronize theme grid in User Settings
+      updateUserSettingsUI(false);
+    }
+
+    function updateUserSettingsUI(fetchMfa = false) {
+      const guestPrompt = document.getElementById('userSettingsGuestPrompt');
+      const mfaCard = document.getElementById('userSettingsMfaCard');
+      const pwCard = document.getElementById('userSectionPasswordCard');
+      const deleteCard = document.getElementById('userDeleteAccountCard');
+
+      if (currentUser) {
+        if (guestPrompt) guestPrompt.classList.add('hidden');
+        if (mfaCard) mfaCard.classList.remove('hidden');
+        if (pwCard) pwCard.classList.remove('hidden');
+        if (deleteCard) deleteCard.classList.remove('hidden');
+        if (fetchMfa) {
+          loadUserMfa();
+        }
+      } else {
+        if (guestPrompt) guestPrompt.classList.remove('hidden');
+        if (mfaCard) mfaCard.classList.add('hidden');
+        if (pwCard) pwCard.classList.add('hidden');
+        if (deleteCard) deleteCard.classList.add('hidden');
+      }
+
       updateThemeUI(getActiveTheme());
     }
 
@@ -5532,6 +5572,7 @@ shieldci_audit:
     // ==============================================================
     // Multi-Factor Authentication (MFA / 2FA) & User Scans Inspector
     // ==============================================================
+    let activeMfaScope = 'admin';
     let currentMfaSetupSecret = null;
     let currentMfaRecoveryCodes = [];
     let mfaChallengeCallback = null;
@@ -5539,6 +5580,129 @@ shieldci_audit:
     let activeInspectedUserId = null;
     let activeRecoveryCodesList = [];
     let isRecoveryCodeMode = false;
+
+    function getMfaApiPrefix(scope = activeMfaScope) {
+      return scope === 'admin' ? '/api/admin/mfa' : '/api/auth/mfa';
+    }
+
+    function renderMfaStatusCard({ badge, detailsBox, actionRow, data, scope, handlers }) {
+      const isMandated = (scope === 'admin' || (currentUser && currentUser.role === 'admin'))
+        ? Boolean(data.enforce_admin_mfa || data.enforce_all_users_mfa)
+        : Boolean(data.enforce_all_users_mfa);
+
+      if (badge) {
+        if (data.mfa_enabled) {
+          badge.className = "px-3 py-1 rounded-full text-xs font-bold font-mono bg-emerald-500/10 text-emerald-400 border border-emerald-500/30 flex items-center gap-1.5 shadow-sm";
+          badge.innerHTML = `<i class="fa-solid fa-shield-halved text-emerald-400"></i> Active &amp; Protected`;
+        } else if (isMandated) {
+          badge.className = "px-3 py-1 rounded-full text-xs font-bold font-mono bg-rose-500/10 text-rose-300 border border-rose-500/30 flex items-center gap-1.5 shadow-sm";
+          badge.innerHTML = `<i class="fa-solid fa-triangle-exclamation text-rose-400"></i> Enrollment Required`;
+        } else {
+          badge.className = "px-3 py-1 rounded-full text-xs font-bold font-mono bg-amber-500/10 text-amber-300 border border-amber-500/30 flex items-center gap-1.5 shadow-sm";
+          badge.innerHTML = `<i class="fa-solid fa-triangle-exclamation text-amber-400"></i> Inactive (Recommended)`;
+        }
+      }
+
+      if (detailsBox) {
+        if (data.mfa_enabled) {
+          detailsBox.innerHTML = `
+            <div class="space-y-3">
+              <div class="flex items-center justify-between text-xs pb-2.5 border-b border-slate-800">
+                <span class="text-slate-400">Primary Method:</span>
+                <span class="font-mono text-white font-semibold flex items-center gap-1.5">
+                  <i class="fa-solid fa-mobile-screen-button text-indigo-400"></i> Authenticator App (Time-Based TOTP)
+                </span>
+              </div>
+              <div class="flex items-center justify-between text-xs pb-2.5 border-b border-slate-800">
+                <span class="text-slate-400">Security Standard:</span>
+                <span class="font-mono text-slate-300">RFC 6238 (HMAC-SHA1, 30s interval, 6 digits)</span>
+              </div>
+              <div class="flex items-center justify-between text-xs">
+                <span class="text-slate-400">Emergency Backup Codes:</span>
+                <span class="font-mono font-bold ${data.recovery_codes_remaining > 0 ? 'text-emerald-400' : 'text-rose-400'}">
+                  ${data.recovery_codes_remaining} valid codes remaining
+                </span>
+              </div>
+            </div>
+          `;
+        } else {
+          const msg = scope === 'admin'
+            ? "Your administrator account is currently unprotected by secondary two-factor verification. Any compromised credentials would grant direct entry to the management console."
+            : "Add an extra layer of protection to your ShieldCI account using an authenticator app (Google Authenticator, Microsoft Authenticator, Authy, 1Password).";
+          detailsBox.innerHTML = `
+            <div class="text-xs text-slate-400 space-y-2">
+              <p class="leading-relaxed">${escapeHtml(msg)}</p>
+              <div class="flex items-center gap-2 ${isMandated ? 'text-rose-400' : 'text-amber-400'} font-medium">
+                <i class="fa-solid fa-circle-info text-[11px]"></i>
+                <span>${isMandated ? 'Platform security policy requires you to enable 2FA.' : 'Setup takes less than 60 seconds with any free authenticator app.'}</span>
+              </div>
+            </div>
+          `;
+        }
+      }
+
+      if (actionRow) {
+        if (data.mfa_enabled) {
+          const disableControl = isMandated
+            ? `<span class="px-3 py-1.5 rounded-xl text-[11px] font-mono bg-slate-800 text-slate-400 border border-slate-700" title="Enforced by platform security policy"><i class="fa-solid fa-lock text-amber-400 mr-1"></i> Required by Policy</span>`
+            : `<button type="button" data-sc-click="${handlers.disable}" class="px-4 py-2 rounded-xl text-xs font-semibold bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 border border-rose-500/30 transition flex items-center gap-1.5 shadow-sm cursor-pointer">
+                <i class="fa-solid fa-power-off text-rose-400"></i> <span>Disable 2FA</span>
+               </button>`;
+          actionRow.innerHTML = `
+            <div class="flex items-center gap-2">
+              <button type="button" data-sc-click="${handlers.recovery}" class="px-4 py-2 rounded-xl text-xs font-semibold bg-surface-850 hover:bg-surface-800 text-slate-200 border border-slate-700/80 transition flex items-center gap-1.5 shadow-sm cursor-pointer">
+                <i class="fa-solid fa-key text-indigo-400"></i> <span>Manage Emergency Recovery Codes</span>
+              </button>
+            </div>
+            ${disableControl}
+          `;
+        } else {
+          actionRow.innerHTML = `
+            <div></div>
+            <button type="button" data-sc-click="${handlers.setup}" class="px-5 py-2.5 rounded-xl text-xs font-bold text-white bg-gradient-to-r from-emerald-600 via-teal-600 to-indigo-600 hover:from-emerald-500 hover:to-indigo-500 shadow-lg shadow-emerald-600/25 border border-emerald-400/30 transition flex items-center gap-2 cursor-pointer">
+              <i class="fa-solid fa-qrcode text-white"></i> <span>Configure Two-Factor Authentication Now</span>
+            </button>
+          `;
+        }
+      }
+    }
+
+    async function loadUserMfa() {
+      const badge = document.getElementById('userMfaBadge');
+      const detailsBox = document.getElementById('userMfaDetailsBox');
+      const actionRow = document.getElementById('userMfaActionRow');
+      const token = getAuthToken();
+      if (!token) return;
+
+      try {
+        const res = await fetch('/api/auth/mfa/status', {
+          headers: { 'Authorization': `Bearer ${token}` }
+        });
+        if (!res.ok) {
+          throw new Error(`Failed to load MFA status: HTTP ${res.status}`);
+        }
+        const data = await res.json();
+
+        if (currentUser && typeof data.mfa_enabled === 'boolean') {
+          currentUser.mfa_enabled = data.mfa_enabled;
+          localStorage.setItem(AUTH_USER_KEY, JSON.stringify(currentUser));
+        }
+
+        renderMfaStatusCard({
+          badge,
+          detailsBox,
+          actionRow,
+          data,
+          scope: 'user',
+          handlers: { setup: 'h_214', recovery: 'h_215', disable: 'h_216' }
+        });
+      } catch (err) {
+        console.error("Failed to load user MFA status:", err);
+        if (detailsBox) {
+          detailsBox.innerHTML = `<span class="text-rose-400"><i class="fa-solid fa-circle-exclamation mr-1"></i> ${escapeHtml(err.message || "Unable to fetch MFA status.")}</span>`;
+        }
+      }
+    }
 
     async function loadAdminMfa() {
       const badge = document.getElementById('adminMfaBadge');
@@ -5556,75 +5720,14 @@ shieldci_audit:
         }
         const data = await res.json();
 
-        // Update status badge
-        if (badge) {
-          if (data.mfa_enabled) {
-            badge.className = "px-3 py-1 rounded-full text-xs font-bold font-mono bg-emerald-500/10 text-emerald-400 border border-emerald-500/30 flex items-center gap-1.5 shadow-sm";
-            badge.innerHTML = `<i class="fa-solid fa-shield-halved text-emerald-400"></i> Active &amp; Enforced`;
-          } else {
-            badge.className = "px-3 py-1 rounded-full text-xs font-bold font-mono bg-amber-500/10 text-amber-300 border border-amber-500/30 flex items-center gap-1.5 shadow-sm";
-            badge.innerHTML = `<i class="fa-solid fa-triangle-exclamation text-amber-400"></i> Inactive (Recommended)`;
-          }
-        }
-
-        // Update details card box
-        if (detailsBox) {
-          if (data.mfa_enabled) {
-            detailsBox.innerHTML = `
-              <div class="space-y-3">
-                <div class="flex items-center justify-between text-xs pb-2.5 border-b border-slate-800">
-                  <span class="text-slate-400">Primary Method:</span>
-                  <span class="font-mono text-white font-semibold flex items-center gap-1.5">
-                    <i class="fa-solid fa-mobile-screen-button text-indigo-400"></i> Authenticator App (Time-Based TOTP)
-                  </span>
-                </div>
-                <div class="flex items-center justify-between text-xs pb-2.5 border-b border-slate-800">
-                  <span class="text-slate-400">Security Standard:</span>
-                  <span class="font-mono text-slate-300">RFC 6238 (HMAC-SHA1, 30s interval, 6 digits)</span>
-                </div>
-                <div class="flex items-center justify-between text-xs">
-                  <span class="text-slate-400">Emergency Backup Codes:</span>
-                  <span class="font-mono font-bold ${data.recovery_codes_remaining > 0 ? 'text-emerald-400' : 'text-rose-400'}">
-                    ${data.recovery_codes_remaining} valid codes remaining
-                  </span>
-                </div>
-              </div>
-            `;
-          } else {
-            detailsBox.innerHTML = `
-              <div class="text-xs text-slate-400 space-y-2">
-                <p class="leading-relaxed">Your administrator account is currently unprotected by secondary two-factor verification. Any compromised credentials would grant direct entry to the management console.</p>
-                <div class="flex items-center gap-2 text-amber-400 font-medium">
-                  <i class="fa-solid fa-circle-info text-[11px]"></i>
-                  <span>Setup takes less than 60 seconds with any free authenticator app.</span>
-                </div>
-              </div>
-            `;
-          }
-        }
-
-        // Update action buttons row
-        if (actionRow) {
-          if (data.mfa_enabled) {
-            actionRow.innerHTML = `
-              <div class="flex items-center gap-2">
-                <button data-sc-click="h_203" class="px-4 py-2 rounded-xl text-xs font-semibold bg-surface-850 hover:bg-surface-800 text-slate-200 border border-slate-700/80 transition flex items-center gap-1.5 shadow-sm cursor-pointer">
-                  <i class="fa-solid fa-key text-indigo-400"></i> <span>Manage Emergency Recovery Codes</span>
-                </button>
-              </div>
-              <button data-sc-click="h_204" class="px-4 py-2 rounded-xl text-xs font-semibold bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 border border-rose-500/30 transition flex items-center gap-1.5 shadow-sm cursor-pointer">
-                <i class="fa-solid fa-power-off text-rose-400"></i> <span>Disable 2FA</span>
-              </button>
-            `;
-          } else {
-            actionRow.innerHTML = `
-              <div></div>
-              <button data-sc-click="h_205" class="px-5 py-2.5 rounded-xl text-xs font-bold text-white bg-gradient-to-r from-emerald-600 via-teal-600 to-indigo-600 hover:from-emerald-500 hover:to-indigo-500 shadow-lg shadow-emerald-600/25 border border-emerald-400/30 transition flex items-center gap-2 cursor-pointer">
-                <i class="fa-solid fa-qrcode text-white"></i> <span>Configure Two-Factor Authentication Now</span>
-              </button>
-            `;
-          }
-        }
+        renderMfaStatusCard({
+          badge,
+          detailsBox,
+          actionRow,
+          data,
+          scope: 'admin',
+          handlers: { setup: 'h_205', recovery: 'h_203', disable: 'h_204' }
+        });
 
         // Update policy toggles
         const chkAdmin = document.getElementById('policyEnforceAdminMfa');
@@ -5691,7 +5794,8 @@ shieldci_audit:
       }
     }
 
-    async function openAdminMfaSetupModal() {
+    async function openMfaSetupModal(scope = 'admin') {
+      activeMfaScope = scope === 'user' ? 'user' : 'admin';
       const modal = document.getElementById('adminMfaSetupModal');
       const token = getAuthToken();
       if (!token || !modal) return;
@@ -5709,7 +5813,7 @@ shieldci_audit:
       modal.classList.remove('hidden');
 
       try {
-        const res = await fetch('/api/admin/mfa/setup', {
+        const res = await fetch(`${getMfaApiPrefix(activeMfaScope)}/setup`, {
           method: 'POST',
           headers: { 'Authorization': `Bearer ${token}` }
         });
@@ -5761,6 +5865,10 @@ shieldci_audit:
       }
     }
 
+    async function openAdminMfaSetupModal() {
+      return openMfaSetupModal('admin');
+    }
+
     function closeAdminMfaSetupModal() {
       const modal = document.getElementById('adminMfaSetupModal');
       if (modal) modal.classList.add('hidden');
@@ -5806,7 +5914,7 @@ shieldci_audit:
           payload.recovery_codes = currentMfaRecoveryCodes;
         }
 
-        const res = await fetch('/api/admin/mfa/enable', {
+        const res = await fetch(`${getMfaApiPrefix(activeMfaScope)}/enable`, {
           method: 'POST',
           headers: {
             'Authorization': `Bearer ${token}`,
@@ -5824,9 +5932,15 @@ shieldci_audit:
         document.getElementById('mfaSetupStep1').classList.add('hidden');
         document.getElementById('mfaSetupStep3').classList.remove('hidden');
 
+        if (currentUser) {
+          currentUser.mfa_enabled = true;
+          localStorage.setItem(AUTH_USER_KEY, JSON.stringify(currentUser));
+        }
         showToast("Two-Factor Authentication successfully activated!", "success");
-        loadAdminMfa();
-        if (currentUser) currentUser.mfa_enabled = true;
+        loadUserMfa();
+        if (currentUser && currentUser.role === 'admin') {
+          loadAdminMfa();
+        }
       } catch (err) {
         if (alertBox) {
           alertBox.textContent = err.message || "Failed to activate 2FA.";
@@ -5877,13 +5991,28 @@ shieldci_audit:
       showToast("Recovery codes saved to download file!", "success");
     }
 
-    function openAdminDisableMfaModal() {
+    function openMfaDisableModal(scope = 'admin') {
+      activeMfaScope = scope === 'user' ? 'user' : 'admin';
       const modal = document.getElementById('adminMfaDisableModal');
       const alertBox = document.getElementById('adminMfaDisableAlert');
       const pwInput = document.getElementById('adminMfaDisablePassword');
+      const warnText = document.getElementById('mfaDisableWarningText');
+      const pwLabel = document.getElementById('mfaDisablePasswordLabel');
+      if (warnText) {
+        warnText.innerHTML = activeMfaScope === 'admin'
+          ? '<i class="fa-solid fa-triangle-exclamation mr-1.5 text-amber-400"></i> Disabling two-factor authentication significantly reduces administrator account security. You will only need your password to access governance controls.'
+          : '<i class="fa-solid fa-triangle-exclamation mr-1.5 text-amber-400"></i> Disabling two-factor authentication reduces your account security. You will only need your password to sign in.';
+      }
+      if (pwLabel) {
+        pwLabel.textContent = activeMfaScope === 'admin' ? 'Current Administrator Password' : 'Current Account Password';
+      }
       if (alertBox) alertBox.classList.add('hidden');
       if (pwInput) pwInput.value = '';
       if (modal) modal.classList.remove('hidden');
+    }
+
+    function openAdminDisableMfaModal() {
+      openMfaDisableModal('admin');
     }
 
     function closeAdminDisableMfaModal() {
@@ -5901,7 +6030,7 @@ shieldci_audit:
 
       if (!password) {
         if (alertBox) {
-          alertBox.textContent = "Please enter your administrator password to confirm.";
+          alertBox.textContent = "Please enter your current password to confirm.";
           alertBox.classList.remove('hidden');
         }
         return;
@@ -5914,7 +6043,7 @@ shieldci_audit:
       if (alertBox) alertBox.classList.add('hidden');
 
       try {
-        const res = await fetch('/api/admin/mfa/disable', {
+        const res = await fetch(`${getMfaApiPrefix(activeMfaScope)}/disable`, {
           method: 'POST',
           headers: {
             'Authorization': `Bearer ${token}`,
@@ -5925,10 +6054,16 @@ shieldci_audit:
         const data = await res.json();
         if (!res.ok) throw new Error(formatApiError(data, "Failed to disable MFA. Please verify password."));
 
+        if (currentUser) {
+          currentUser.mfa_enabled = false;
+          localStorage.setItem(AUTH_USER_KEY, JSON.stringify(currentUser));
+        }
         closeAdminDisableMfaModal();
         showToast("Two-Factor Authentication disabled.", "info");
-        loadAdminMfa();
-        if (currentUser) currentUser.mfa_enabled = false;
+        loadUserMfa();
+        if (currentUser && currentUser.role === 'admin') {
+          loadAdminMfa();
+        }
       } catch (err) {
         if (alertBox) {
           alertBox.textContent = err.message;
@@ -5942,10 +6077,16 @@ shieldci_audit:
       }
     }
 
-    function openAdminRecoveryCodesModal() {
+    function openRecoveryCodesModal(scope = 'admin') {
+      activeMfaScope = scope === 'user' ? 'user' : 'admin';
       const modal = document.getElementById('adminRecoveryCodesModal');
+      document.getElementById('adminRecoveryCodesSection')?.classList.add('hidden');
       if (!modal) return;
       modal.classList.remove('hidden');
+    }
+
+    function openAdminRecoveryCodesModal() {
+      openRecoveryCodesModal('admin');
     }
 
     function closeAdminRecoveryCodesModal() {
@@ -5965,7 +6106,7 @@ shieldci_audit:
       }
 
       try {
-        const res = await fetch('/api/admin/mfa/regenerate-recovery-codes', {
+        const res = await fetch(`${getMfaApiPrefix(activeMfaScope)}/regenerate-recovery-codes`, {
           method: 'POST',
           headers: { 'Authorization': `Bearer ${token}` }
         });
@@ -5976,13 +6117,127 @@ shieldci_audit:
         renderRecoveryCodesGrid('adminRecoveryCodesGrid', activeRecoveryCodesList);
         document.getElementById('adminRecoveryCodesSection')?.classList.remove('hidden');
         showToast("New recovery codes generated! Please store them securely.", "success");
-        loadAdminMfa();
+        loadUserMfa();
+        if (currentUser && currentUser.role === 'admin') {
+          loadAdminMfa();
+        }
       } catch (err) {
         showToast(err.message, "error");
       } finally {
         if (btn) {
           btn.disabled = false;
           btn.innerHTML = `<i class="fa-solid fa-arrows-rotate"></i> <span>Regenerate New Codes</span>`;
+        }
+      }
+    }
+
+    // ==========================================
+    // Self-Service Account Deletion
+    // ==========================================
+    function openDeleteAccountModal() {
+      if (!currentUser) {
+        showToast("Please sign in to manage your account.", "warning");
+        openAuthModal('login');
+        return;
+      }
+      const modal = document.getElementById('deleteAccountModal');
+      const alertBox = document.getElementById('deleteAccountAlert');
+      const emailSpan = document.getElementById('deleteAccountEmailTarget');
+      const confirmInput = document.getElementById('deleteAccountConfirmInput');
+      const pwInput = document.getElementById('deleteAccountPassword');
+      const mfaWrapper = document.getElementById('deleteAccountMfaWrapper');
+      const mfaInput = document.getElementById('deleteAccountMfaCode');
+
+      if (alertBox) alertBox.classList.add('hidden');
+      if (emailSpan) emailSpan.textContent = currentUser.email || '';
+      if (confirmInput) confirmInput.value = '';
+      if (pwInput) pwInput.value = '';
+      if (mfaInput) {
+        mfaInput.value = '';
+        mfaInput.required = Boolean(currentUser.mfa_enabled);
+      }
+      if (mfaWrapper) {
+        if (currentUser.mfa_enabled) {
+          mfaWrapper.classList.remove('hidden');
+        } else {
+          mfaWrapper.classList.add('hidden');
+        }
+      }
+      if (modal) modal.classList.remove('hidden');
+    }
+
+    function closeDeleteAccountModal() {
+      const modal = document.getElementById('deleteAccountModal');
+      if (modal) modal.classList.add('hidden');
+    }
+
+    async function submitDeleteAccount(event) {
+      if (event && event.preventDefault) event.preventDefault();
+      const confirmInput = document.getElementById('deleteAccountConfirmInput');
+      const pwInput = document.getElementById('deleteAccountPassword');
+      const mfaInput = document.getElementById('deleteAccountMfaCode');
+      const alertBox = document.getElementById('deleteAccountAlert');
+      const btn = document.getElementById('deleteAccountSubmitBtn');
+      const token = getAuthToken();
+
+      const showErr = (msg) => {
+        if (alertBox) {
+          alertBox.textContent = msg;
+          alertBox.classList.remove('hidden');
+        } else {
+          showToast(msg, "error");
+        }
+      };
+
+      const phrase = (confirmInput?.value || '').trim().toUpperCase();
+      const password = pwInput?.value || '';
+      const mfaCode = (mfaInput?.value || '').trim() || null;
+
+      if (phrase !== 'DELETE') {
+        showErr("Please type DELETE in the confirmation box to proceed.");
+        return;
+      }
+      if (!password) {
+        showErr("Please enter your current password to confirm account deletion.");
+        return;
+      }
+      if (currentUser?.mfa_enabled && !mfaCode) {
+        showErr("Please enter your 2FA authenticator or recovery code.");
+        return;
+      }
+
+      const origHtml = btn ? btn.innerHTML : '';
+      if (btn) {
+        btn.disabled = true;
+        btn.innerHTML = `<i class="fa-solid fa-spinner fa-spin mr-1"></i> Deleting...`;
+      }
+      if (alertBox) alertBox.classList.add('hidden');
+
+      try {
+        const res = await fetch('/api/auth/account', {
+          method: 'DELETE',
+          headers: {
+            'Authorization': `Bearer ${token}`,
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({ password, mfa_code: mfaCode })
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          throw new Error(formatApiError(data, "Unable to delete account."));
+        }
+
+        closeDeleteAccountModal();
+        currentScanData = null;
+        document.getElementById('resultsSection')?.classList.add('hidden');
+        clearAuthState();
+        showToast(data.message || "Your account has been permanently deleted.", "info");
+      } catch (err) {
+        showErr(err.message || "Account deletion failed.");
+      } finally {
+        if (btn) {
+          btn.disabled = false;
+          btn.innerHTML = origHtml;
         }
       }
     }
@@ -6492,7 +6747,16 @@ const SC_HANDLERS = {
   h_204: function(event) { openAdminDisableMfaModal() },
   h_205: function(event) { openAdminMfaSetupModal() },
   h_206: function(event) { resendForgotPasswordCode() },
-  h_207: function(event) { openForgotPasswordFromSession() }
+  h_207: function(event) { openForgotPasswordFromSession() },
+  h_208: function(event) { switchNavTab('settings') },
+  h_209: function(event) { switchUserSubTab('settings') },
+  h_210: function(event) { openDeleteAccountModal() },
+  h_211: function(event) { closeDeleteAccountModal() },
+  h_212: function(event) { submitDeleteAccount(event) },
+  h_213: function(event) { loadUserMfa() },
+  h_214: function(event) { openMfaSetupModal('user') },
+  h_215: function(event) { openRecoveryCodesModal('user') },
+  h_216: function(event) { openMfaDisableModal('user') }
 };
 
 const SC_ACTIONS = {
