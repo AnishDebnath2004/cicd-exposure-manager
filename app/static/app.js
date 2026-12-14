@@ -179,6 +179,17 @@ let currentScanData = null;
 
       updateAuthUI();
       updateDomainLockUI();
+      updateHeaderSettingsBtnState();
+    }
+
+
+    function updateHeaderSettingsBtnState() {
+      const hdrSettingsBtn = document.getElementById('headerSettingsBtn');
+      if (!hdrSettingsBtn) return;
+      const settingsActive = currentMainTab === 'user' && (currentUserActiveSubTab === 'settings' || currentUserActiveSubTab === 'portal');
+      hdrSettingsBtn.className = settingsActive
+        ? "p-1.5 px-2.5 rounded-xl text-xs font-bold text-white bg-purple-600/30 border border-purple-500/50 transition-all flex items-center gap-1 shadow-sm"
+        : "p-1.5 px-2.5 rounded-xl text-xs font-semibold text-slate-300 hover:text-white bg-surface-900/90 hover:bg-purple-500/15 border border-slate-700/80 hover:border-purple-500/40 transition-all flex items-center gap-1";
     }
 
 
@@ -393,6 +404,7 @@ shieldci_audit:
       }
 
       updateDomainLockUI();
+      updateHeaderSettingsBtnState();
     }
 
     function updateDomainLockUI() {
