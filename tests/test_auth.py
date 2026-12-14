@@ -16,7 +16,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from fastapi import HTTPException
 from app.config import settings
 from app.models.auth_schemas import (
-    UserSignupRequest, UserLoginRequest, EmailVerificationConfirmRequest, EmailVerificationResendRequest
+    UserSignupRequest, UserLoginRequest, EmailVerificationConfirmRequest, EmailVerificationResendRequest,
+    PasswordResetRequest, PasswordResetConfirmRequest
 )
 from app.core.security import (
     hash_password, verify_password, create_access_token, decode_access_token
@@ -24,6 +25,7 @@ from app.core.security import (
 from app.core.storage import storage
 from app.main import (
     signup, login, confirm_email_verification, resend_email_verification,
+    request_password_reset, confirm_password_reset,
     get_my_profile, get_current_user, get_current_user_optional, health_check
 )
 
@@ -145,12 +147,34 @@ def test_user_signup_and_login_flow():
         except HTTPException as e:
             assert e.status_code == 400
 
+        # First login prior to confirmation must remain blocked repeatedly until confirmed
+        second_unverified_login = asyncio.run(login(login_req))
+        assert second_unverified_login.access_token is None
+        assert second_unverified_login.email_verification_required is True
+
+        # Forgot-password reset on an unverified account updates password without bypassing email confirmation
+        reset_req = asyncio.run(request_password_reset(PasswordResetRequest(email=test_email)))
+        reset_confirm = asyncio.run(confirm_password_reset(PasswordResetConfirmRequest(
+            reset_token=reset_req.reset_token,
+            code=reset_req.reset_code,
+            new_password=test_password,
+            confirm_password=test_password,
+        )))
+        assert reset_confirm.access_token is None
+        still_unverified = storage.get_user_by_email(test_email)
+        assert still_unverified is not None and still_unverified["email_verified"] is False
+
+        # Re-issue fresh verification token after password update bumped token_version
+        login_before_verify = asyncio.run(login(login_req))
+        assert login_before_verify.access_token is None
+        assert login_before_verify.email_verification_required is True
+
         # Wrong 6-digit code must be rejected with 400
         try:
             asyncio.run(confirm_email_verification(
                 EmailVerificationConfirmRequest(
-                    verification_token=first_login_resp.verification_token,
-                    code="000000" if first_login_resp.verification_code != "000000" else "999999",
+                    verification_token=login_before_verify.verification_token,
+                    code="000000" if login_before_verify.verification_code != "000000" else "999999",
                 )
             ))
             assert False, "Incorrect confirmation code should fail"
@@ -160,8 +184,8 @@ def test_user_signup_and_login_flow():
         # 5. Confirm email using the 6-digit confirmation code -> verified & signed in
         confirm_resp = asyncio.run(confirm_email_verification(
             EmailVerificationConfirmRequest(
-                verification_token=first_login_resp.verification_token,
-                code=first_login_resp.verification_code,
+                verification_token=login_before_verify.verification_token,
+                code=login_before_verify.verification_code,
             )
         ))
         assert confirm_resp.access_token is not None

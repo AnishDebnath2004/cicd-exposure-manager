@@ -2734,7 +2734,7 @@ shieldci_audit:
         }
 
         if (data.email_verification_required) {
-          openEmailVerificationModal(email, data.verification_token, 'admin', data);
+          openEmailVerificationModal(email, data.verification_token, 'admin', data, 'warning');
           return;
         }
 
@@ -3222,6 +3222,9 @@ shieldci_audit:
       if (type === 'error') {
         alert.classList.add('bg-rose-500/10', 'text-rose-400', 'border', 'border-rose-500/20');
         icon.className = 'fa-solid fa-circle-exclamation mt-0.5 text-rose-400';
+      } else if (type === 'warning') {
+        alert.classList.add('bg-amber-500/10', 'text-amber-300', 'border', 'border-amber-500/30');
+        icon.className = 'fa-solid fa-triangle-exclamation mt-0.5 text-amber-400';
       } else {
         alert.classList.add('bg-emerald-500/10', 'text-emerald-400', 'border', 'border-emerald-500/20');
         icon.className = 'fa-solid fa-circle-check mt-0.5 text-emerald-400';
@@ -3269,7 +3272,7 @@ shieldci_audit:
         }
 
         if (data.email_verification_required) {
-          openEmailVerificationModal(email, data.verification_token, currentAuthTabMode, data);
+          openEmailVerificationModal(email, data.verification_token, currentAuthTabMode, data, 'warning');
           return;
         }
 
@@ -3388,7 +3391,7 @@ shieldci_audit:
       }
     }
 
-    function openEmailVerificationModal(email, verificationToken, roleMode = 'login', apiData = null) {
+    function openEmailVerificationModal(email, verificationToken, roleMode = 'login', apiData = null, alertType = 'success') {
       currentEmailVerifyEmail = (email || '').trim();
       currentEmailVerifyToken = verificationToken || null;
       currentEmailVerifyRoleMode = roleMode === 'admin' ? 'admin' : 'login';
@@ -3414,7 +3417,7 @@ shieldci_audit:
 
       showAuthAlert(
         apiData?.message || `Confirmation email sent to ${currentEmailVerifyEmail}. Enter the 6-digit code or click the email confirmation link.`,
-        "success"
+        alertType
       );
       setTimeout(() => document.getElementById('emailVerifyCodeInput')?.focus(), 60);
     }
@@ -5046,7 +5049,7 @@ shieldci_audit:
         }
 
         if (data.email_verification_required) {
-          openEmailVerificationModal(email, data.verification_token, 'user', data);
+          openEmailVerificationModal(email, data.verification_token, 'user', data, 'warning');
           return;
         }
 

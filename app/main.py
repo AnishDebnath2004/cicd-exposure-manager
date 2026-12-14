@@ -1532,8 +1532,8 @@ async def login(req: UserLoginRequest, http_req: Request = None):
             feature_label="Account confirmation",
         )
         msg = (
-            f"Email confirmation required before your first sign in. "
-            f"We've sent a confirmation code and verification link to {user_record['email']}."
+            f"Sign-in blocked until your email is confirmed. "
+            f"A confirmation code and verification link have been sent to {user_record['email']}."
         )
         if challenge["verification_code"]:
             msg += f" Confirmation Code: {challenge['verification_code']}"
@@ -1806,12 +1806,18 @@ async def verify_mfa_challenge(req: MfaVerifyRequest):
     if jti:
         storage.consume_reset_token(jti, exp_ts)
 
-    storage.mark_user_email_verified(user_id)
-    storage.update_last_login(user_id)
-    storage.refresh()
     user = storage.get_user_by_id(user_id)
     if not user:
         raise HTTPException(status_code=500, detail="User lookup failed.")
+    if not getattr(user, "email_verified", True):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Sign-in blocked: Please confirm your email address before signing in."
+        )
+
+    storage.update_last_login(user_id)
+    storage.refresh()
+    user = storage.get_user_by_id(user_id) or user
 
     token = create_access_token(user_id=user.id, email=user.email, token_version=getattr(user, "token_version", 1), role=user.role)
     return AuthTokenResponse(
@@ -2351,13 +2357,24 @@ async def confirm_password_reset(req: PasswordResetConfirmRequest):
     if target_email:
         storage.clear_login_failures_for_email(target_email)
 
-    storage.mark_user_email_verified(user_id)
-    storage.update_last_login(user_id)
     storage.refresh()
 
     updated_user = storage.get_user_by_id(user_id)
     if not updated_user:
         raise HTTPException(status_code=500, detail="User record retrieval failed after password update.")
+
+    if not getattr(updated_user, "email_verified", True):
+        return PasswordResetConfirmResponse(
+            status="success",
+            message="Password updated. Please confirm your email address via your confirmation mail before signing in.",
+            access_token=None,
+            token_type="bearer",
+            user=None
+        )
+
+    storage.update_last_login(user_id)
+    storage.refresh()
+    updated_user = storage.get_user_by_id(user_id) or updated_user
 
     new_token = create_access_token(
         user_id=updated_user.id,
