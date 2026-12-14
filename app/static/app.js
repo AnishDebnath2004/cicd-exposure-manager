@@ -317,10 +317,38 @@ shieldci_audit:
       }
     }
 
+    function switchUserSettingsInnerTab(innerTab = 'general') {
+      const targetTab = innerTab === 'portal' ? 'portal' : 'general';
+      const generalPanel = document.getElementById('userSettingsSubPanel-general');
+      const portalPanel = document.getElementById('userSubPanel-portal');
+      const generalBtn = document.getElementById('userSettingsSubTab-general');
+      const portalBtn = document.getElementById('userSubTab-portal');
+
+      if (generalPanel) generalPanel.classList.toggle('hidden', targetTab !== 'general');
+      if (portalPanel) portalPanel.classList.toggle('hidden', targetTab !== 'portal');
+
+      if (generalBtn) {
+        generalBtn.className = targetTab === 'general'
+          ? "px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all flex items-center gap-2 bg-gradient-to-r from-indigo-600 to-indigo-500 text-white shadow-md shadow-indigo-600/25 border border-indigo-400/40"
+          : "px-3.5 py-1.5 rounded-xl text-xs font-semibold text-slate-400 hover:text-slate-200 hover:bg-surface-850 transition-all flex items-center gap-2";
+      }
+      if (portalBtn) {
+        portalBtn.className = targetTab === 'portal'
+          ? "px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all flex items-center gap-2 bg-gradient-to-r from-purple-600 to-indigo-600 text-white shadow-md shadow-purple-600/25 border border-purple-400/40"
+          : "px-3.5 py-1.5 rounded-xl text-xs font-semibold text-slate-400 hover:text-slate-200 hover:bg-surface-850 transition-all flex items-center gap-2";
+      }
+
+      if (targetTab === 'portal') {
+        updateUserPortalUI();
+      } else {
+        updateUserSettingsUI(true);
+      }
+    }
+
     function switchUserSubTab(subTab, force = false) {
       currentUserActiveSubTab = subTab;
-      const subtabs = ['domain1', 'domain2', 'domain3', 'portal', 'settings'];
-      subtabs.forEach(s => {
+      const topSubtabs = ['domain1', 'domain2', 'domain3', 'settings'];
+      topSubtabs.forEach(s => {
         const panel = document.getElementById(`userSubPanel-${s}`);
         const btn = document.getElementById(`userSubTab-${s}`);
         if (panel) panel.classList.add('hidden');
@@ -329,15 +357,16 @@ shieldci_audit:
         }
       });
 
-      const activePanel = document.getElementById(`userSubPanel-${subTab}`);
-      const activeBtn = document.getElementById(`userSubTab-${subTab}`);
+      const resolvedTopTab = subTab === 'portal' ? 'settings' : subTab;
+      const activePanel = document.getElementById(`userSubPanel-${resolvedTopTab}`);
+      const activeBtn = document.getElementById(`userSubTab-${resolvedTopTab}`);
       if (activePanel) activePanel.classList.remove('hidden');
       if (activeBtn) {
-        if (subTab === 'domain1') {
+        if (resolvedTopTab === 'domain1') {
           activeBtn.className = "px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all flex items-center gap-2 bg-gradient-to-r from-indigo-600 to-indigo-500 text-white shadow-md shadow-indigo-600/25 border border-indigo-400/40";
-        } else if (subTab === 'domain2') {
+        } else if (resolvedTopTab === 'domain2') {
           activeBtn.className = "px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all flex items-center gap-2 bg-gradient-to-r from-sky-600 to-sky-500 text-white shadow-md shadow-sky-600/25 border border-sky-400/40";
-        } else if (subTab === 'domain3') {
+        } else if (resolvedTopTab === 'domain3') {
           activeBtn.className = "px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all flex items-center gap-2 bg-gradient-to-r from-emerald-600 to-teal-600 text-white shadow-md shadow-emerald-600/25 border border-emerald-400/40";
         } else {
           activeBtn.className = "px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all flex items-center gap-2 bg-gradient-to-r from-purple-600 to-indigo-600 text-white shadow-md shadow-purple-600/25 border border-purple-400/40";
@@ -358,9 +387,9 @@ shieldci_audit:
         renderPresets('database');
         attachResultsToDomain('database');
       } else if (subTab === 'portal') {
-        updateUserPortalUI();
+        switchUserSettingsInnerTab('portal');
       } else if (subTab === 'settings') {
-        updateUserSettingsUI(true);
+        switchUserSettingsInnerTab('general');
       }
 
       updateDomainLockUI();
@@ -6759,7 +6788,8 @@ const SC_HANDLERS = {
   h_213: function(event) { loadUserMfa() },
   h_214: function(event) { openMfaSetupModal('user') },
   h_215: function(event) { openRecoveryCodesModal('user') },
-  h_216: function(event) { openMfaDisableModal('user') }
+  h_216: function(event) { openMfaDisableModal('user') },
+  h_217: function(event) { switchUserSettingsInnerTab('general') }
 };
 
 const SC_ACTIONS = {
