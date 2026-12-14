@@ -57,10 +57,11 @@ class UserResponse(BaseModel):
     last_login_at: Optional[datetime] = None
     scan_count: int = 0
     mfa_enabled: bool = False
+    email_verified: bool = True
 
 
 class AuthTokenResponse(BaseModel):
-    """Response returned upon successful login/signup, or when MFA challenge is required."""
+    """Response returned upon successful login/signup, or when MFA/email confirmation is required."""
     model_config = ConfigDict(extra="ignore")
     access_token: Optional[str] = None
     token_type: str = "bearer"
@@ -69,6 +70,10 @@ class AuthTokenResponse(BaseModel):
     mfa_required: bool = False
     mfa_enrollment_required: bool = False
     mfa_token: Optional[str] = None
+    email_verification_required: bool = False
+    verification_token: Optional[str] = None
+    verification_code: Optional[str] = None
+    verification_link: Optional[str] = None
     message: Optional[str] = None
 
 
@@ -233,6 +238,31 @@ class PasswordResetConfirmRequest(BaseModel):
         if self.confirm_password is not None and self.new_password != self.confirm_password:
             raise ValueError("New password and confirmation password do not match")
         return self
+
+
+class EmailVerificationConfirmRequest(BaseModel):
+    """Payload to confirm user email via 6-digit verification code or clickable confirmation link token."""
+    verification_token: Optional[str] = Field(None, description="Challenge token bound to 6-digit email verification code")
+    code: Optional[str] = Field(None, min_length=4, max_length=12, description="6-digit verification code from confirmation email")
+    token: Optional[str] = Field(None, description="Single-use signed verification link token from confirmation email")
+
+
+class EmailVerificationResendRequest(BaseModel):
+    """Payload to resend an account confirmation email."""
+    verification_token: Optional[str] = Field(None, description="Pending email verification challenge token")
+    email: Optional[str] = Field(None, description="Registered email address awaiting confirmation")
+
+    @field_validator("email")
+    @classmethod
+    def validate_email(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        v = v.strip().lower()
+        if not v:
+            return None
+        if not EMAIL_REGEX.match(v):
+            raise ValueError("Invalid email format")
+        return v
 
 
 class PasswordResetConfirmResponse(BaseModel):

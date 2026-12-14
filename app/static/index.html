@@ -5584,6 +5584,65 @@ jobs:
         </form>
       </div>
 
+      <!-- EMAIL CONFIRMATION FORM (First-Login / Signup Verification) -->
+      <form id="emailVerifyForm" data-sc-submit="h_221" class="hidden space-y-4">
+        <div
+          class="p-3.5 rounded-xl bg-indigo-500/10 border border-indigo-500/30 text-slate-200 text-xs flex flex-col gap-2">
+          <div class="flex items-center justify-between gap-2">
+            <div class="flex items-center gap-2 font-semibold text-indigo-300">
+              <i class="fa-solid fa-envelope-circle-check text-indigo-400"></i>
+              <span>Confirmation Mail Sent</span>
+            </div>
+            <span id="emailVerifyTargetEmail"
+              class="font-mono text-[11px] text-slate-300 truncate max-w-[180px]"></span>
+          </div>
+          <p class="text-[11px] text-slate-300 leading-relaxed">
+            Enter the <strong>6-digit confirmation code</strong> from your inbox below, or click the confirmation link
+            in that email to complete your first sign in.
+          </p>
+          <div id="emailVerifyDemoBox"
+            class="hidden bg-surface-950/90 rounded-lg p-2.5 border border-emerald-500/30 flex items-center justify-between">
+            <div>
+              <div class="text-[10px] text-slate-400 uppercase tracking-wider font-mono">Local Demo Code</div>
+              <div id="emailVerifyDispCode" class="text-lg font-mono font-bold tracking-widest text-amber-300">------</div>
+            </div>
+            <button type="button" data-sc-click="h_224"
+              class="px-2.5 py-1 rounded-md text-[11px] font-bold bg-amber-500/20 text-amber-300 hover:bg-amber-500/30 border border-amber-500/30 transition flex items-center gap-1">
+              <i class="fa-solid fa-copy text-[10px]"></i> Auto-Fill
+            </button>
+          </div>
+        </div>
+
+        <div>
+          <label for="emailVerifyCodeInput"
+            class="block text-xs font-semibold text-slate-300 mb-1.5 flex items-center justify-between">
+            <span class="flex items-center gap-1.5"><i class="fa-solid fa-shield-halved text-indigo-400"></i> 6-Digit
+              Confirmation Code <span class="text-rose-400">*</span></span>
+            <span class="text-[10px] text-slate-400">Check your inbox</span>
+          </label>
+          <input id="emailVerifyCodeInput" type="text" required maxlength="12" placeholder="123456"
+            autocomplete="one-time-code"
+            class="w-full bg-surface-900 border border-slate-700/80 rounded-xl px-3.5 py-2.5 text-center text-lg text-amber-300 placeholder-slate-600 focus:outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 font-mono tracking-widest uppercase transition-all" />
+        </div>
+
+        <button id="emailVerifySubmitBtn" type="submit"
+          class="w-full py-3 px-4 rounded-xl font-bold text-sm bg-gradient-to-r from-indigo-600 via-indigo-500 to-indigo-600 hover:from-indigo-500 hover:to-indigo-400 text-white shadow-lg shadow-indigo-600/30 transition-all duration-200 flex items-center justify-center gap-2">
+          <i class="fa-solid fa-circle-check"></i>
+          <span>Confirm Email &amp; Sign In</span>
+        </button>
+
+        <div class="pt-2 flex items-center justify-between flex-wrap gap-2 text-xs text-slate-400 border-t border-slate-800/60 mt-3">
+          <button type="button" id="emailVerifyResendBtn" data-sc-click="h_222"
+            class="text-amber-400 hover:text-amber-300 font-semibold flex items-center gap-1.5">
+            <i class="fa-solid fa-arrows-rotate text-[10px]"></i> Resend Confirmation Email
+          </button>
+          <button type="button" data-sc-click="h_223"
+            class="text-indigo-400 hover:text-indigo-300 font-semibold underline underline-offset-2">
+            Back to Sign In
+          </button>
+        </div>
+      </form>
+
     </div>
   </div>
   </div>

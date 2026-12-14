@@ -48,6 +48,7 @@ from app.models.auth_schemas import (
     AdminCreateUserRequest, UserListResponse, MfaSetupResponse, MfaEnableRequest,
     MfaDisableRequest, MfaVerifyRequest, MfaStatusResponse, MfaPolicyUpdateRequest,
     UserScansResponse,
+    EmailVerificationConfirmRequest, EmailVerificationResendRequest,
     PasswordResetRequest, PasswordResetRequestResponse, PasswordResetConfirmRequest,
     PasswordResetConfirmResponse
 )
@@ -56,7 +57,8 @@ from app.core.security import (
     validate_safe_host, generate_totp_secret, get_totp_uri, verify_totp_code, generate_recovery_codes,
     hash_recovery_code, verify_recovery_code, create_mfa_challenge_token, decode_mfa_challenge_token,
     generate_numeric_code, create_password_reset_token, decode_password_reset_token,
-    verify_reset_code
+    create_email_verification_code_token, create_email_verification_link_token,
+    decode_email_verification_token, verify_reset_code
 )
 from app.core.orchestrator import ExposureOrchestrator
 from app.core.repo_fetcher import RepoFetcher
@@ -92,6 +94,10 @@ async def get_current_user_optional(authorization: Optional[str] = Header(None))
     # Immediate session revocation: token version must match current user version
     token_ver = claims.get("ver", 1)
     if token_ver < getattr(user, "token_version", 1):
+        return None
+
+    # Unverified accounts cannot authenticate API requests via session tokens
+    if not getattr(user, "email_verified", True):
         return None
 
     return user
@@ -1396,12 +1402,19 @@ async def get_scan_quota(
 # Authentication & User Management Endpoints
 # ==============================================================
 @app.post("/api/auth/signup", response_model=AuthTokenResponse, status_code=status.HTTP_201_CREATED)
-async def signup(req: UserSignupRequest):
+async def signup(req: UserSignupRequest, http_req: Request = None):
     """
-    Registers a new user account with email and password.
+    Registers a new unverified user account and dispatches an email confirmation
+    code + link before first sign-in.
     """
-    existing = storage.get_user_by_email(req.email)
+    clean_email = req.email.strip().lower()
+    existing = storage.get_user_by_email(clean_email)
     if existing:
+        if not existing.get("email_verified", True):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="An account with this email address already exists and awaits email confirmation. Please sign in to verify your email."
+            )
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="An account with this email address already exists. Please sign in."
@@ -1409,29 +1422,58 @@ async def signup(req: UserSignupRequest):
 
     # Restriction: Only authorized owner accounts can register as Administrator
     if req.role == "admin":
-        clean_email = req.email.strip().lower()
         if clean_email not in settings.ALLOWED_ADMIN_EMAILS:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail=f"Registration restricted: Account '{req.email}' is not authorized to register as an Administrator. Administrator privileges are restricted to configured platform administrators. Please register as a Developer or User."
             )
 
+    # Validate email delivery readiness prior to creating the user row
+    _resolve_email_delivery_mode("Account confirmation")
+
     pw_hash, salt = hash_password(req.password)
+    user_role = req.role if req.role in ("developer", "user", "admin") else "developer"
     user = storage.create_user(
-        email=req.email,
+        email=clean_email,
         password_hash=pw_hash,
         salt=salt,
         full_name=req.full_name,
         organization=req.organization,
-        role=req.role if req.role in ("developer", "user", "admin") else "developer",
-        preferred_domain=req.preferred_domain or "domain_01"
+        role=user_role,
+        preferred_domain=req.preferred_domain or "domain_01",
+        email_verified=False,
     )
-    token = create_access_token(user_id=user.id, email=user.email, token_version=getattr(user, "token_version", 1), role=user.role)
+
+    try:
+        challenge = await _issue_email_verification_challenge(
+            user_id=user.id,
+            clean_email=user.email,
+            token_version=getattr(user, "token_version", 1),
+            role=user.role,
+            http_req=http_req,
+            feature_label="Account confirmation",
+        )
+    except HTTPException:
+        storage.delete_user(user.id)
+        raise
+
     storage.refresh()
+    base_msg = (
+        f"Account created! Confirmation mail sent to {user.email}. "
+        f"Enter the 6-digit verification code or click the confirmation link to complete your first sign in."
+    )
+    if challenge["verification_code"]:
+        base_msg += f" Confirmation Code: {challenge['verification_code']}"
+
     return AuthTokenResponse(
-        access_token=token,
+        access_token=None,
         token_type="bearer",
-        user=user
+        user=user,
+        email_verification_required=True,
+        verification_token=challenge["verification_token"],
+        verification_code=challenge["verification_code"],
+        verification_link=challenge["verification_link"],
+        message=base_msg,
     )
 
 
@@ -1439,7 +1481,7 @@ async def signup(req: UserSignupRequest):
 async def login(req: UserLoginRequest, http_req: Request = None):
     """
     Authenticates a user with email and password, returning a cryptographically signed access token.
-    Enforces rate-limiting against brute-force attempts and global MFA policies.
+    Enforces brute-force rate-limiting, first-login email confirmation, and MFA policies.
     """
     clean_email = req.email.strip().lower()
     client_ip = get_client_ip(http_req)
@@ -1479,6 +1521,32 @@ async def login(req: UserLoginRequest, http_req: Request = None):
 
     storage.clear_auth_failures(rate_key)
 
+    # Enforce email confirmation before first sign-in on newly signed-up accounts
+    if not user_record.get("email_verified", True):
+        challenge = await _issue_email_verification_challenge(
+            user_id=user_record["id"],
+            clean_email=user_record["email"],
+            token_version=user_record.get("token_version", 1),
+            role=user_role,
+            http_req=http_req,
+            feature_label="Account confirmation",
+        )
+        msg = (
+            f"Email confirmation required before your first sign in. "
+            f"We've sent a confirmation code and verification link to {user_record['email']}."
+        )
+        if challenge["verification_code"]:
+            msg += f" Confirmation Code: {challenge['verification_code']}"
+        return AuthTokenResponse(
+            access_token=None,
+            user=None,
+            email_verification_required=True,
+            verification_token=challenge["verification_token"],
+            verification_code=challenge["verification_code"],
+            verification_link=challenge["verification_link"],
+            message=msg,
+        )
+
     # Check if Multi-Factor Authentication (MFA) is enabled for this user account
     if user_record.get("mfa_enabled"):
         mfa_token = create_mfa_challenge_token(user_id=user_record["id"], email=user_record["email"])
@@ -1506,6 +1574,175 @@ async def login(req: UserLoginRequest, http_req: Request = None):
             "Platform policy requires Multi-Factor Authentication (MFA). Complete 2FA setup at /api/auth/mfa/setup before accessing protected resources."
             if mandated else None
         )
+    )
+
+
+@app.post("/api/auth/email/confirm", response_model=AuthTokenResponse)
+async def confirm_email_verification(req: EmailVerificationConfirmRequest):
+    """
+    Confirms a newly registered user's email address via either a 6-digit verification code
+    or a single-use verification link token dispatched by confirmation mail.
+    """
+    if req.token:
+        claims = decode_email_verification_token(req.token.strip(), expected_action="email_verify_link")
+        if not claims or not claims.get("sub"):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Confirmation link has expired or is invalid. Please sign in to request a new confirmation email."
+            )
+        jti = claims.get("jti", "")
+        exp_ts = int(claims.get("exp") or 0)
+        is_usable, _ = storage.check_reset_token_status(jti, max_attempts=1)
+        if not jti or not is_usable:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="This confirmation link has already been used or expired. Please sign in with your email and password."
+            )
+    elif req.verification_token and req.code:
+        claims = decode_email_verification_token(req.verification_token.strip(), expected_action="email_verify_code")
+        if not claims or not claims.get("sub"):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Email confirmation session has expired or is invalid. Please sign in or click Resend Confirmation Email."
+            )
+        jti = claims.get("jti", "")
+        exp_ts = int(claims.get("exp") or 0)
+        is_usable, _ = storage.check_reset_token_status(jti, max_attempts=5)
+        if not jti or not is_usable:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="This confirmation session has been used or locked after too many invalid attempts. Please resend a confirmation email."
+            )
+        if not verify_reset_code(req.code, claims.get("code_hash", ""), jti=jti):
+            attempts = storage.record_reset_token_failure(jti, exp_ts)
+            if attempts >= 5:
+                raise HTTPException(
+                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                    detail="Too many invalid confirmation attempts. Please request a new confirmation email."
+                )
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Invalid confirmation code. Please check your 6-digit code and try again."
+            )
+    else:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Provide either a confirmation link token or your 6-digit verification code."
+        )
+
+    user_id = claims["sub"]
+    user_email = claims.get("email")
+    user_record = storage.get_user_by_id(user_id)
+    if not user_record and user_email:
+        raw = storage.get_user_by_email(user_email)
+        if raw:
+            user_id = raw["id"]
+            user_record = storage.get_user_by_id(user_id)
+    if not user_record:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User account not found.")
+
+    if claims.get("ver", 1) != getattr(user_record, "token_version", 1):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="This confirmation token is no longer valid. Please sign in to request a new confirmation email."
+        )
+
+    storage.consume_reset_token(jti, exp_ts)
+    storage.mark_user_email_verified(user_id)
+    if user_record.email:
+        storage.clear_login_failures_for_email(user_record.email)
+    storage.refresh()
+
+    verified_user = storage.get_user_by_id(user_id)
+    if not verified_user:
+        raise HTTPException(status_code=500, detail="User lookup failed after email verification.")
+
+    if verified_user.mfa_enabled:
+        mfa_token = create_mfa_challenge_token(user_id=verified_user.id, email=verified_user.email)
+        return AuthTokenResponse(
+            access_token=None,
+            mfa_required=True,
+            mfa_token=mfa_token,
+            message="Email confirmed! Please complete Two-Factor Authentication to finish signing in."
+        )
+
+    storage.update_last_login(user_id)
+    storage.refresh()
+    verified_user = storage.get_user_by_id(user_id) or verified_user
+
+    mandated = _is_mfa_mandated_for_user(verified_user.role)
+    access_token = create_access_token(
+        user_id=verified_user.id,
+        email=verified_user.email,
+        token_version=getattr(verified_user, "token_version", 1),
+        role=verified_user.role,
+    )
+    return AuthTokenResponse(
+        access_token=access_token,
+        token_type="bearer",
+        user=verified_user,
+        mfa_enrollment_required=mandated,
+        message=(
+            "Email confirmed! Platform policy requires Multi-Factor Authentication (MFA). Complete 2FA setup now."
+            if mandated else "Email confirmed successfully! You are now signed in."
+        ),
+    )
+
+
+@app.post("/api/auth/email/resend", response_model=AuthTokenResponse)
+async def resend_email_verification(req: EmailVerificationResendRequest, http_req: Request = None):
+    """Dispatches a fresh account confirmation email (6-digit code + clickable link) for unverified accounts."""
+    _resolve_email_delivery_mode("Account confirmation")
+
+    clean_email = (req.email or "").strip().lower()
+    user_record: Optional[Dict[str, Any]] = None
+
+    if req.verification_token:
+        claims = decode_email_verification_token(req.verification_token.strip(), expected_action="email_verify_code")
+        if claims and claims.get("email"):
+            clean_email = claims["email"].strip().lower()
+
+    if not clean_email:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Provide your registered email address or active confirmation session."
+        )
+
+    client_ip = get_client_ip(http_req)
+    rate_key = f"resend_email:{client_ip}:{clean_email}"
+    if not storage.check_auth_rate_limit(rate_key):
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many confirmation email requests. Please wait a few minutes before requesting another email."
+        )
+    storage.record_auth_failure(rate_key, max_attempts=5, window_seconds=300)
+
+    user_record = storage.get_user_by_email(clean_email)
+    if not user_record or user_record.get("email_verified", True):
+        return AuthTokenResponse(
+            access_token=None,
+            email_verification_required=True,
+            message=f"If an unverified account exists for {clean_email}, a new confirmation email has been sent."
+        )
+
+    challenge = await _issue_email_verification_challenge(
+        user_id=user_record["id"],
+        clean_email=user_record["email"],
+        token_version=user_record.get("token_version", 1),
+        role=user_record.get("role", "developer"),
+        http_req=http_req,
+        feature_label="Account confirmation",
+    )
+    msg = f"A fresh confirmation code and link have been sent to {user_record['email']}."
+    if challenge["verification_code"]:
+        msg += f" Confirmation Code: {challenge['verification_code']}"
+    return AuthTokenResponse(
+        access_token=None,
+        email_verification_required=True,
+        verification_token=challenge["verification_token"],
+        verification_code=challenge["verification_code"],
+        verification_link=challenge["verification_link"],
+        message=msg,
     )
 
 
@@ -1569,6 +1806,7 @@ async def verify_mfa_challenge(req: MfaVerifyRequest):
     if jti:
         storage.consume_reset_token(jti, exp_ts)
 
+    storage.mark_user_email_verified(user_id)
     storage.update_last_login(user_id)
     storage.refresh()
     user = storage.get_user_by_id(user_id)
@@ -1753,8 +1991,56 @@ async def delete_own_account(
     }
 
 
-def _send_password_reset_email(to_email: str, reset_code: str, account_type_label: str) -> None:
-    """Sends a password reset verification code over configured SMTP."""
+def _resolve_email_delivery_mode(feature_label: str = "Password reset") -> Tuple[str, bool]:
+    """
+    Validates email delivery readiness and determines whether local/test demo codes may be exposed.
+    Never exposes codes in production/serverless or when SMTP_HOST is configured.
+    """
+    smtp_host = os.getenv("SMTP_HOST", "").strip()
+    is_pytest = bool(os.getenv("PYTEST_CURRENT_TEST"))
+    allow_demo_flag = os.getenv("SHIELDCI_ALLOW_DEMO_RESET_CODE", "").lower()
+
+    expose_demo_code = (
+        (is_pytest and allow_demo_flag not in ("false", "0", "no") and not smtp_host)
+        or (
+            not settings.IS_SERVERLESS
+            and settings.APP_ENV == "development"
+            and allow_demo_flag in ("true", "1", "yes")
+            and not smtp_host
+        )
+    )
+
+    if not expose_demo_code and not smtp_host:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"{feature_label} email delivery is not configured on this server (SMTP_HOST unset). Contact your administrator."
+        )
+    return smtp_host, expose_demo_code
+
+
+def _resolve_verification_base_url(http_req: Optional[Request] = None) -> str:
+    """Resolves public origin URL for confirmation links safely."""
+    configured = (os.getenv("PUBLIC_BASE_URL") or os.getenv("SHIELDCI_PUBLIC_URL") or "").strip().rstrip("/")
+    if configured.startswith(("http://", "https://")):
+        return configured
+    if http_req is not None:
+        try:
+            parsed = urllib.parse.urlparse(str(http_req.base_url))
+            host = (parsed.hostname or "").lower()
+            if host in ("localhost", "127.0.0.1") or host.endswith(".vercel.app"):
+                return f"{parsed.scheme}://{parsed.netloc}".rstrip("/")
+        except Exception:
+            pass
+    return _resolve_public_base_url()
+
+
+def _send_smtp_email(
+    to_email: str,
+    subject: str,
+    body_text: str,
+    body_html: Optional[str] = None,
+) -> None:
+    """Sends a transactional plain-text / multipart HTML email over configured SMTP."""
     smtp_host = os.getenv("SMTP_HOST", "").strip()
     if not smtp_host:
         raise RuntimeError("SMTP_HOST is not configured.")
@@ -1765,14 +2051,12 @@ def _send_password_reset_email(to_email: str, reset_code: str, account_type_labe
     use_tls = os.getenv("SMTP_USE_TLS", "true").lower() in ("true", "1", "yes")
 
     msg = EmailMessage()
-    msg["Subject"] = f"ShieldCI {account_type_label} Password Reset Code"
+    msg["Subject"] = subject
     msg["From"] = smtp_from
     msg["To"] = to_email
-    msg.set_content(
-        f"Your ShieldCI password reset verification code is: {reset_code}\n\n"
-        f"This code expires in 15 minutes and can only be used once.\n"
-        f"If you did not request a password reset, please ignore this email."
-    )
+    msg.set_content(body_text)
+    if body_html:
+        msg.add_alternative(body_html, subtype="html")
 
     if use_tls and smtp_port == 465:
         ctx = _ssl.create_default_context()
@@ -1789,6 +2073,111 @@ def _send_password_reset_email(to_email: str, reset_code: str, account_type_labe
             server.send_message(msg)
 
 
+def _send_password_reset_email(to_email: str, reset_code: str, account_type_label: str) -> None:
+    """Sends a password reset verification code over configured SMTP."""
+    _send_smtp_email(
+        to_email=to_email,
+        subject=f"ShieldCI {account_type_label} Password Reset Code",
+        body_text=(
+            f"Your ShieldCI password reset verification code is: {reset_code}\n\n"
+            f"This code expires in 15 minutes and can only be used once.\n"
+            f"If you did not request a password reset, please ignore this email."
+        ),
+    )
+
+
+def _send_confirmation_email(
+    to_email: str,
+    verification_code: str,
+    verification_link: str,
+    account_type_label: str,
+) -> None:
+    """Dispatches both a 6-digit confirmation code and clickable confirmation link over SMTP."""
+    escaped_link = html.escape(verification_link, quote=True)
+    escaped_code = html.escape(verification_code)
+    escaped_role = html.escape(account_type_label)
+    body_text = (
+        f"Welcome to ShieldCI!\n\n"
+        f"Please confirm your {account_type_label} account email before your first sign in.\n\n"
+        f"Your 6-digit confirmation code: {verification_code}\n\n"
+        f"Or click the confirmation link below:\n"
+        f"{verification_link}\n\n"
+        f"This confirmation code and link expire in 30 minutes and can only be used once.\n"
+        f"If you did not create a ShieldCI account, you can safely ignore this email."
+    )
+    body_html = (
+        f"<div style=\"font-family:Arial,sans-serif;max-width:560px;margin:0 auto;padding:24px;"
+        f"background:#0f172a;color:#e2e8f0;border-radius:12px;\">"
+        f"<h2 style=\"color:#ffffff;margin-top:0;\">Confirm your ShieldCI {escaped_role} account</h2>"
+        f"<p style=\"color:#cbd5e1;font-size:14px;line-height:1.6;\">"
+        f"Verify your email address to activate your ShieldCI account and complete your first sign in.</p>"
+        f"<div style=\"background:#1e293b;border:1px solid #334155;border-radius:10px;padding:16px;"
+        f"text-align:center;margin:20px 0;\">"
+        f"<div style=\"font-size:11px;color:#94a3b8;text-transform:uppercase;letter-spacing:1px;\">"
+        f"6-Digit Confirmation Code</div>"
+        f"<div style=\"font-size:28px;font-weight:bold;letter-spacing:6px;color:#fbbf24;margin-top:6px;\">"
+        f"{escaped_code}</div></div>"
+        f"<p style=\"text-align:center;margin:24px 0;\">"
+        f"<a href=\"{escaped_link}\" style=\"display:inline-block;padding:12px 24px;background:#4f46e5;"
+        f"color:#ffffff;text-decoration:none;font-weight:bold;border-radius:8px;font-size:14px;\">"
+        f"Confirm Email &amp; Sign In</a></p>"
+        f"<p style=\"color:#94a3b8;font-size:12px;word-break:break-all;\">"
+        f"Or copy and open this link:<br/>{escaped_link}</p>"
+        f"<p style=\"color:#64748b;font-size:11px;margin-top:20px;\">"
+        f"Expires in 30 minutes. If you did not create this account, you can ignore this email.</p></div>"
+    )
+    _send_smtp_email(
+        to_email=to_email,
+        subject="Confirm your ShieldCI account",
+        body_text=body_text,
+        body_html=body_html,
+    )
+
+
+async def _issue_email_verification_challenge(
+    user_id: str,
+    clean_email: str,
+    token_version: int,
+    role: Optional[str],
+    http_req: Optional[Request],
+    feature_label: str = "Account confirmation",
+) -> Dict[str, Any]:
+    """Generates code + link tokens and sends confirmation email when SMTP is enabled."""
+    smtp_host, expose_demo_code = _resolve_email_delivery_mode(feature_label)
+    code = generate_numeric_code(6)
+    verification_token = create_email_verification_code_token(
+        user_id=user_id,
+        email=clean_email,
+        code=code,
+        token_version=token_version,
+        expires_seconds=1800,
+    )
+    link_token = create_email_verification_link_token(
+        user_id=user_id,
+        email=clean_email,
+        token_version=token_version,
+        expires_seconds=1800,
+    )
+    base_url = _resolve_verification_base_url(http_req)
+    verify_url = f"{base_url}/?verify_email={urllib.parse.quote(link_token, safe='')}"
+    account_label = "Administrator" if role == "admin" else "User / Developer"
+
+    if smtp_host and not expose_demo_code:
+        try:
+            await asyncio.to_thread(_send_confirmation_email, clean_email, code, verify_url, account_label)
+        except Exception as e:
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail="Unable to dispatch account confirmation email via configured SMTP server."
+            ) from e
+
+    return {
+        "verification_token": verification_token,
+        "verification_code": code if expose_demo_code else None,
+        "verification_link": verify_url if expose_demo_code else None,
+    }
+
+
 # ==============================================================
 # Password Reset / Forgot Password Endpoints (Both Admin & Users)
 # ==============================================================
@@ -1801,26 +2190,7 @@ async def request_password_reset(req: PasswordResetRequest):
     with a server-secret HMAC + single-use jti.
     """
     clean_email = req.email.strip().lower()
-    smtp_host = os.getenv("SMTP_HOST", "").strip()
-    is_pytest = bool(os.getenv("PYTEST_CURRENT_TEST"))
-    allow_demo_flag = os.getenv("SHIELDCI_ALLOW_DEMO_RESET_CODE", "").lower()
-
-    # Demo code exposure is allowed only during automated tests or explicit non-serverless local dev opt-in
-    expose_demo_code = (
-        (is_pytest and allow_demo_flag not in ("false", "0", "no") and not smtp_host)
-        or (
-            not settings.IS_SERVERLESS
-            and settings.APP_ENV == "development"
-            and allow_demo_flag in ("true", "1", "yes")
-            and not smtp_host
-        )
-    )
-
-    if not expose_demo_code and not smtp_host:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Password reset email delivery is not configured on this server (SMTP_HOST unset). Contact your administrator."
-        )
+    smtp_host, expose_demo_code = _resolve_email_delivery_mode("Password reset")
 
     user_record = storage.get_user_by_email(clean_email)
     user_role = user_record.get("role", "developer") if user_record else None
@@ -1981,6 +2351,7 @@ async def confirm_password_reset(req: PasswordResetConfirmRequest):
     if target_email:
         storage.clear_login_failures_for_email(target_email)
 
+    storage.mark_user_email_verified(user_id)
     storage.update_last_login(user_id)
     storage.refresh()
 

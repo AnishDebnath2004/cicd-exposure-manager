@@ -519,6 +519,44 @@ def hash_reset_code(code: str, jti: str = "") -> str:
     return hmac.new(SECRET_KEY.encode("utf-8"), msg.encode("utf-8"), hashlib.sha256).hexdigest()
 
 
+def _create_signed_code_token(
+    user_id: str,
+    email: str,
+    action: str,
+    typ: str,
+    code: Optional[str] = None,
+    token_version: int = 1,
+    expires_seconds: int = 900,
+    jti: Optional[str] = None,
+    dummy: bool = False
+) -> str:
+    """Issues a short-lived HMAC-SHA256 signed action token with optional HMAC-bound verification PIN."""
+    now = int(time.time())
+    token_jti = jti or secrets.token_hex(16)
+    header = {"alg": "HS256", "typ": typ}
+    payload: Dict[str, Any] = {
+        "sub": user_id,
+        "email": email,
+        "jti": token_jti,
+        "action": action,
+        "ver": token_version,
+        "dummy": bool(dummy),
+        "iat": now,
+        "exp": now + expires_seconds
+    }
+    if code is not None:
+        payload["code_hash"] = hash_reset_code(code, token_jti)
+
+    header_b64 = _b64_url_encode(json.dumps(header, separators=(',', ':')).encode('utf-8'))
+    payload_b64 = _b64_url_encode(json.dumps(payload, separators=(',', ':')).encode('utf-8'))
+    signing_input = f"{header_b64}.{payload_b64}".encode('utf-8')
+
+    signature = hmac.new(SECRET_KEY.encode('utf-8'), signing_input, hashlib.sha256).digest()
+    signature_b64 = _b64_url_encode(signature)
+
+    return f"{header_b64}.{payload_b64}.{signature_b64}"
+
+
 def create_password_reset_token(
     user_id: str,
     email: str,
@@ -532,29 +570,17 @@ def create_password_reset_token(
     Issues a short-lived cryptographically signed token (15 minutes) for resetting password.
     Embeds an HMAC-SHA256 verification digest bound to a unique jti, token_version, and expiry.
     """
-    now = int(time.time())
-    token_jti = jti or secrets.token_hex(16)
-    header = {"alg": "HS256", "typ": "RESET"}
-    payload = {
-        "sub": user_id,
-        "email": email,
-        "jti": token_jti,
-        "action": "password_reset",
-        "code_hash": hash_reset_code(code, token_jti),
-        "ver": token_version,
-        "dummy": bool(dummy),
-        "iat": now,
-        "exp": now + expires_seconds
-    }
-
-    header_b64 = _b64_url_encode(json.dumps(header, separators=(',', ':')).encode('utf-8'))
-    payload_b64 = _b64_url_encode(json.dumps(payload, separators=(',', ':')).encode('utf-8'))
-    signing_input = f"{header_b64}.{payload_b64}".encode('utf-8')
-
-    signature = hmac.new(SECRET_KEY.encode('utf-8'), signing_input, hashlib.sha256).digest()
-    signature_b64 = _b64_url_encode(signature)
-
-    return f"{header_b64}.{payload_b64}.{signature_b64}"
+    return _create_signed_code_token(
+        user_id=user_id,
+        email=email,
+        action="password_reset",
+        typ="RESET",
+        code=code,
+        token_version=token_version,
+        expires_seconds=expires_seconds,
+        jti=jti,
+        dummy=dummy,
+    )
 
 
 def decode_password_reset_token(token: str) -> Optional[Dict[str, Any]]:
@@ -563,6 +589,55 @@ def decode_password_reset_token(token: str) -> Optional[Dict[str, Any]]:
     """
     claims = decode_access_token(token)
     if not claims or claims.get("action") != "password_reset":
+        return None
+    return claims
+
+
+def create_email_verification_code_token(
+    user_id: str,
+    email: str,
+    code: str,
+    token_version: int = 1,
+    expires_seconds: int = 1800,
+    jti: Optional[str] = None
+) -> str:
+    """Issues a short-lived signed challenge token (30 minutes) bound to a 6-digit confirmation code."""
+    return _create_signed_code_token(
+        user_id=user_id,
+        email=email,
+        action="email_verify_code",
+        typ="EMAIL_VERIFY",
+        code=code,
+        token_version=token_version,
+        expires_seconds=expires_seconds,
+        jti=jti,
+    )
+
+
+def create_email_verification_link_token(
+    user_id: str,
+    email: str,
+    token_version: int = 1,
+    expires_seconds: int = 1800,
+    jti: Optional[str] = None
+) -> str:
+    """Issues a single-use signed link token (30 minutes) dispatched exclusively via confirmation email."""
+    return _create_signed_code_token(
+        user_id=user_id,
+        email=email,
+        action="email_verify_link",
+        typ="EMAIL_VERIFY_LINK",
+        code=None,
+        token_version=token_version,
+        expires_seconds=expires_seconds,
+        jti=jti,
+    )
+
+
+def decode_email_verification_token(token: str, expected_action: str = "email_verify_code") -> Optional[Dict[str, Any]]:
+    """Decodes and validates an email verification token, enforcing exact action matching."""
+    claims = decode_access_token(token)
+    if not claims or claims.get("action") != expected_action:
         return None
     return claims
 

@@ -154,6 +154,7 @@ class SQLiteStorageAdapter:
                     organization TEXT,
                     role TEXT NOT NULL DEFAULT 'developer',
                     token_version INTEGER NOT NULL DEFAULT 1,
+                    email_verified INTEGER NOT NULL DEFAULT 1,
                     created_at TEXT NOT NULL,
                     last_login_at TEXT
                 )
@@ -216,6 +217,8 @@ class SQLiteStorageAdapter:
                 cursor.execute("ALTER TABLE users ADD COLUMN mfa_secret TEXT")
             if "mfa_recovery_codes" not in user_columns:
                 cursor.execute("ALTER TABLE users ADD COLUMN mfa_recovery_codes TEXT")
+            if "email_verified" not in user_columns:
+                cursor.execute("ALTER TABLE users ADD COLUMN email_verified INTEGER NOT NULL DEFAULT 1")
 
             conn.commit()
 
@@ -487,7 +490,8 @@ class SQLiteStorageAdapter:
         organization: Optional[str] = None,
         role: str = "developer",
         preferred_domain: str = "domain_01",
-        user_id: Optional[str] = None
+        user_id: Optional[str] = None,
+        email_verified: bool = True
     ) -> UserResponse:
         uid = user_id or str(uuid.uuid4())
         created_at_dt = datetime.utcnow()
@@ -496,13 +500,13 @@ class SQLiteStorageAdapter:
             cursor = conn.cursor()
             cursor.execute("""
                 INSERT INTO users (
-                    id, email, password_hash, salt, full_name, organization, role, token_version, preferred_domain, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    id, email, password_hash, salt, full_name, organization, role, token_version, preferred_domain, email_verified, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (
                 uid, email.lower().strip(), password_hash, salt,
                 full_name.strip() if full_name else None,
                 organization.strip() if organization else None,
-                role, 1, preferred_domain, created_at
+                role, 1, preferred_domain, 1 if email_verified else 0, created_at
             ))
             conn.commit()
 
@@ -515,7 +519,8 @@ class SQLiteStorageAdapter:
             preferred_domain=preferred_domain,
             token_version=1,
             created_at=created_at_dt,
-            last_login_at=None
+            last_login_at=None,
+            email_verified=bool(email_verified)
         )
 
     def get_user_by_email(self, email: str) -> Optional[Dict[str, Any]]:
@@ -530,6 +535,7 @@ class SQLiteStorageAdapter:
             sc = cursor.fetchone()
             res["scan_count"] = sc[0] if sc else 0
             res["mfa_enabled"] = bool(res.get("mfa_enabled", 0))
+            res["email_verified"] = True if res.get("email_verified") is None else bool(res["email_verified"])
             return res
 
     def get_user_by_id(self, user_id: str) -> Optional[UserResponse]:
@@ -538,6 +544,7 @@ class SQLiteStorageAdapter:
             cursor.execute("""
                 SELECT u.id, u.email, u.full_name, u.organization, u.role, u.token_version, u.preferred_domain, u.created_at, u.last_login_at,
                        COALESCE(u.mfa_enabled, 0) AS mfa_enabled,
+                       COALESCE(u.email_verified, 1) AS email_verified,
                        (SELECT COUNT(*) FROM scans s WHERE LOWER(s.user_email) = LOWER(u.email)) AS scan_count
                 FROM users u
                 WHERE u.id = ?
@@ -549,6 +556,7 @@ class SQLiteStorageAdapter:
             tok_ver = row["token_version"] if "token_version" in keys and row["token_version"] is not None else 1
             pref_dom = row["preferred_domain"] if "preferred_domain" in keys and row["preferred_domain"] else "domain_01"
             mfa_on = bool(row["mfa_enabled"]) if "mfa_enabled" in keys else False
+            email_ver = bool(row["email_verified"]) if "email_verified" in keys and row["email_verified"] is not None else True
             scan_cnt = row["scan_count"] if "scan_count" in keys and row["scan_count"] is not None else 0
             return UserResponse(
                 id=row["id"],
@@ -561,7 +569,8 @@ class SQLiteStorageAdapter:
                 created_at=datetime.fromisoformat(row["created_at"]),
                 last_login_at=datetime.fromisoformat(row["last_login_at"]) if row["last_login_at"] else None,
                 scan_count=scan_cnt,
-                mfa_enabled=mfa_on
+                mfa_enabled=mfa_on,
+                email_verified=email_ver
             )
 
     def update_last_login(self, user_id: str):
@@ -569,6 +578,14 @@ class SQLiteStorageAdapter:
             cursor = conn.cursor()
             cursor.execute("UPDATE users SET last_login_at = ? WHERE id = ?", (datetime.utcnow().isoformat(), user_id))
             conn.commit()
+
+    def mark_user_email_verified(self, user_id: str) -> bool:
+        """Marks a user's email address as confirmed."""
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("UPDATE users SET email_verified = 1 WHERE id = ?", (user_id,))
+            conn.commit()
+            return cursor.rowcount > 0
 
     def update_user_profile(
         self,
@@ -615,6 +632,7 @@ class SQLiteStorageAdapter:
             cursor.execute("""
                 SELECT u.id, u.email, u.full_name, u.organization, u.role, u.token_version, u.preferred_domain, u.created_at, u.last_login_at,
                        COALESCE(u.mfa_enabled, 0) AS mfa_enabled,
+                       COALESCE(u.email_verified, 1) AS email_verified,
                        (SELECT COUNT(*) FROM scans s WHERE LOWER(s.user_email) = LOWER(u.email)) AS scan_count
                 FROM users u
                 ORDER BY u.created_at DESC
@@ -627,6 +645,7 @@ class SQLiteStorageAdapter:
                 tok_ver = row["token_version"] if "token_version" in keys and row["token_version"] is not None else 1
                 pref_dom = row["preferred_domain"] if "preferred_domain" in keys and row["preferred_domain"] else "domain_01"
                 mfa_on = bool(row["mfa_enabled"]) if "mfa_enabled" in keys else False
+                email_ver = bool(row["email_verified"]) if "email_verified" in keys and row["email_verified"] is not None else True
                 scan_cnt = row["scan_count"] if "scan_count" in keys and row["scan_count"] is not None else 0
                 results.append(UserResponse(
                     id=row["id"],
@@ -639,7 +658,8 @@ class SQLiteStorageAdapter:
                     created_at=datetime.fromisoformat(row["created_at"]),
                     last_login_at=datetime.fromisoformat(row["last_login_at"]) if row["last_login_at"] else None,
                     scan_count=scan_cnt,
-                    mfa_enabled=mfa_on
+                    mfa_enabled=mfa_on,
+                    email_verified=email_ver
                 ))
             return results
 
@@ -1129,6 +1149,7 @@ class PostgresStorageAdapter:
                         organization VARCHAR(255),
                         role VARCHAR(64) NOT NULL DEFAULT 'developer',
                         token_version INTEGER NOT NULL DEFAULT 1,
+                        email_verified BOOLEAN NOT NULL DEFAULT TRUE,
                         created_at VARCHAR(64) NOT NULL,
                         last_login_at VARCHAR(64)
                     );
@@ -1209,6 +1230,8 @@ class PostgresStorageAdapter:
                     cursor.execute("ALTER TABLE users ADD COLUMN mfa_secret VARCHAR(255);")
                 if "mfa_recovery_codes" not in user_cols:
                     cursor.execute("ALTER TABLE users ADD COLUMN mfa_recovery_codes TEXT;")
+                if "email_verified" not in user_cols:
+                    cursor.execute("ALTER TABLE users ADD COLUMN email_verified BOOLEAN NOT NULL DEFAULT TRUE;")
 
                 # Ensure grade columns have sufficient capacity for descriptive grades like 'F (Critical Exposure)'
                 try:
@@ -1526,7 +1549,8 @@ class PostgresStorageAdapter:
         organization: Optional[str] = None,
         role: str = "developer",
         preferred_domain: str = "domain_01",
-        user_id: Optional[str] = None
+        user_id: Optional[str] = None,
+        email_verified: bool = True
     ) -> UserResponse:
         uid = user_id or str(uuid.uuid4())
         created_at_dt = datetime.utcnow()
@@ -1535,13 +1559,13 @@ class PostgresStorageAdapter:
             with self._get_cursor(conn) as cursor:
                 cursor.execute("""
                     INSERT INTO users (
-                        id, email, password_hash, salt, full_name, organization, role, token_version, preferred_domain, created_at
-                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                        id, email, password_hash, salt, full_name, organization, role, token_version, preferred_domain, email_verified, created_at
+                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 """, (
                     uid, email.lower().strip(), password_hash, salt,
                     full_name.strip() if full_name else None,
                     organization.strip() if organization else None,
-                    role, 1, preferred_domain, created_at
+                    role, 1, preferred_domain, bool(email_verified), created_at
                 ))
             conn.commit()
 
@@ -1554,7 +1578,8 @@ class PostgresStorageAdapter:
             preferred_domain=preferred_domain,
             token_version=1,
             created_at=created_at_dt,
-            last_login_at=None
+            last_login_at=None,
+            email_verified=bool(email_verified)
         )
 
     def get_user_by_email(self, email: str) -> Optional[Dict[str, Any]]:
@@ -1569,6 +1594,7 @@ class PostgresStorageAdapter:
                 sc = cursor.fetchone()
                 res["scan_count"] = sc["cnt"] if isinstance(sc, dict) and "cnt" in sc else (sc[0] if sc else 0)
                 res["mfa_enabled"] = bool(res.get("mfa_enabled", False))
+                res["email_verified"] = True if res.get("email_verified") is None else bool(res["email_verified"])
                 return res
 
     def get_user_by_id(self, user_id: str) -> Optional[UserResponse]:
@@ -1577,6 +1603,7 @@ class PostgresStorageAdapter:
                 cursor.execute("""
                     SELECT u.id, u.email, u.full_name, u.organization, u.role, u.token_version, u.preferred_domain, u.created_at, u.last_login_at,
                            COALESCE(u.mfa_enabled, FALSE) AS mfa_enabled,
+                           COALESCE(u.email_verified, TRUE) AS email_verified,
                            (SELECT COUNT(*) FROM scans s WHERE LOWER(s.user_email) = LOWER(u.email)) AS scan_count
                     FROM users u
                     WHERE u.id = %s
@@ -1587,6 +1614,7 @@ class PostgresStorageAdapter:
                 tok_ver = row.get("token_version") or 1
                 pref_dom = row.get("preferred_domain") or "domain_01"
                 mfa_on = bool(row.get("mfa_enabled", False))
+                email_ver = True if row.get("email_verified") is None else bool(row.get("email_verified"))
                 scan_cnt = row.get("scan_count", 0) or 0
                 return UserResponse(
                     id=row["id"],
@@ -1599,7 +1627,8 @@ class PostgresStorageAdapter:
                     created_at=datetime.fromisoformat(row["created_at"]),
                     last_login_at=datetime.fromisoformat(row["last_login_at"]) if row.get("last_login_at") else None,
                     scan_count=scan_cnt,
-                    mfa_enabled=mfa_on
+                    mfa_enabled=mfa_on,
+                    email_verified=email_ver
                 )
 
     def update_last_login(self, user_id: str):
@@ -1607,6 +1636,15 @@ class PostgresStorageAdapter:
             with self._get_cursor(conn) as cursor:
                 cursor.execute("UPDATE users SET last_login_at = %s WHERE id = %s", (datetime.utcnow().isoformat(), user_id))
             conn.commit()
+
+    def mark_user_email_verified(self, user_id: str) -> bool:
+        """Marks a user's email address as confirmed in PostgreSQL."""
+        with self._get_connection() as conn:
+            with self._get_cursor(conn) as cursor:
+                cursor.execute("UPDATE users SET email_verified = TRUE WHERE id = %s", (user_id,))
+                rc = cursor.rowcount
+            conn.commit()
+            return rc > 0
 
     def update_user_profile(
         self,
@@ -1654,6 +1692,7 @@ class PostgresStorageAdapter:
                 cursor.execute("""
                     SELECT u.id, u.email, u.full_name, u.organization, u.role, u.token_version, u.preferred_domain, u.created_at, u.last_login_at,
                            COALESCE(u.mfa_enabled, FALSE) AS mfa_enabled,
+                           COALESCE(u.email_verified, TRUE) AS email_verified,
                            (SELECT COUNT(*) FROM scans s WHERE LOWER(s.user_email) = LOWER(u.email)) AS scan_count
                     FROM users u
                     ORDER BY u.created_at DESC
@@ -1665,6 +1704,7 @@ class PostgresStorageAdapter:
                     tok_ver = row.get("token_version") or 1
                     pref_dom = row.get("preferred_domain") or "domain_01"
                     mfa_on = bool(row.get("mfa_enabled", False))
+                    email_ver = True if row.get("email_verified") is None else bool(row.get("email_verified"))
                     scan_cnt = row.get("scan_count", 0) or 0
                     results.append(UserResponse(
                         id=row["id"],
@@ -1677,7 +1717,8 @@ class PostgresStorageAdapter:
                         created_at=datetime.fromisoformat(row["created_at"]),
                         last_login_at=datetime.fromisoformat(row["last_login_at"]) if row.get("last_login_at") else None,
                         scan_count=scan_cnt,
-                        mfa_enabled=mfa_on
+                        mfa_enabled=mfa_on,
+                        email_verified=email_ver
                     ))
                 return results
 
@@ -2225,7 +2266,8 @@ class StorageEngine:
         organization: Optional[str] = None,
         role: str = "developer",
         preferred_domain: str = "domain_01",
-        user_id: Optional[str] = None
+        user_id: Optional[str] = None,
+        email_verified: bool = True
     ) -> UserResponse:
         return self.adapter.create_user(
             email=email,
@@ -2235,7 +2277,8 @@ class StorageEngine:
             organization=organization,
             role=role,
             preferred_domain=preferred_domain,
-            user_id=user_id
+            user_id=user_id,
+            email_verified=email_verified
         )
 
     def get_user_by_email(self, email: str) -> Optional[Dict[str, Any]]:
@@ -2246,6 +2289,9 @@ class StorageEngine:
 
     def update_last_login(self, user_id: str):
         return self.adapter.update_last_login(user_id)
+
+    def mark_user_email_verified(self, user_id: str) -> bool:
+        return self.adapter.mark_user_email_verified(user_id)
 
     def update_user_profile(
         self,

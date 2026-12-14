@@ -2733,6 +2733,11 @@ shieldci_audit:
           throw new Error(formatApiError(data, "Authentication failed. Invalid administrator credentials."));
         }
 
+        if (data.email_verification_required) {
+          openEmailVerificationModal(email, data.verification_token, 'admin', data);
+          return;
+        }
+
         if (data.mfa_required) {
           openMfaChallengeModal(data.mfa_token, 'admin', (verifyData) => {
             if (verifyData.user.role !== 'admin') {
@@ -2837,6 +2842,11 @@ shieldci_audit:
         const data = await res.json();
         if (!res.ok) {
           throw new Error(data.detail || "Administrator account creation failed.");
+        }
+
+        if (data.email_verification_required || !data.access_token) {
+          openEmailVerificationModal(email, data.verification_token, 'admin', data);
+          return;
         }
 
         setAuthState(data.access_token, data.user);
@@ -3027,6 +3037,7 @@ shieldci_audit:
       const loginForm = document.getElementById('loginForm');
       const signupForm = document.getElementById('signupForm');
       const forgotForm = document.getElementById('forgotPasswordForm');
+      const verifyForm = document.getElementById('emailVerifyForm');
       const title = document.getElementById('authModalTitle');
       const submitBtn = document.getElementById('loginSubmitBtn');
       const emailInput = document.getElementById('loginEmail');
@@ -3036,6 +3047,7 @@ shieldci_audit:
       const passIcon = document.getElementById('modalLoginPassIcon');
 
       hideAuthAlert();
+      if (verifyForm) verifyForm.classList.add('hidden');
 
       // Toggle admin signup prompt inside login form
       if (adminPrompt) {
@@ -3051,6 +3063,20 @@ shieldci_audit:
       if (userBtn) userBtn.className = "py-2 rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-1.5 text-slate-400 hover:text-slate-200";
       if (adminBtn) adminBtn.className = "py-2 rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-1.5 text-amber-400 hover:text-amber-300";
       if (signupBtn) signupBtn.className = "py-2 rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-1.5 text-slate-400 hover:text-slate-200";
+
+      if (tab === 'verify_email') {
+        if (loginForm) loginForm.classList.add('hidden');
+        if (signupForm) signupForm.classList.add('hidden');
+        if (forgotForm) forgotForm.classList.add('hidden');
+        if (verifyForm) verifyForm.classList.remove('hidden');
+        if (currentEmailVerifyRoleMode === 'admin') {
+          if (adminBtn) adminBtn.className = "py-2 rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-1.5 bg-gradient-to-r from-amber-500 to-amber-400 text-slate-950 shadow-md shadow-amber-500/25";
+        } else {
+          if (loginBtn) loginBtn.className = "py-2 rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-1.5 bg-indigo-600 text-white shadow-md shadow-indigo-600/25";
+        }
+        if (title) title.innerHTML = '<span class="text-indigo-400"><i class="fa-solid fa-envelope-circle-check"></i> Confirm Email Address</span>';
+        return;
+      }
 
       if (tab === 'forgot') {
         if (loginForm) loginForm.classList.add('hidden');
@@ -3242,42 +3268,12 @@ shieldci_audit:
           return;
         }
 
-        if (data.mfa_required) {
-          closeAuthModal();
-          openMfaChallengeModal(data.mfa_token, currentAuthTabMode, (verifyData) => {
-            if (currentAuthTabMode === 'admin' && verifyData.user.role !== 'admin') {
-              showToast(`Access Denied: Account '${verifyData.user.email}' is a ${verifyData.user.role}. Administrator login is strictly disabled for other users.`, "error");
-              return;
-            }
-            setAuthState(verifyData.access_token, verifyData.user);
-            showToast(`Welcome back, ${verifyData.user.full_name || verifyData.user.email}!`, "success");
-            if (verifyData.user.role === 'admin' && currentAuthTabMode === 'admin') {
-              switchNavTab('admin');
-            }
-          });
+        if (data.email_verification_required) {
+          openEmailVerificationModal(email, data.verification_token, currentAuthTabMode, data);
           return;
         }
 
-        if (currentAuthTabMode === 'admin' && data.user.role !== 'admin') {
-          showAuthAlert(`Access Denied: Account '${data.user.email}' is a ${data.user.role}. Administrator login is strictly disabled for other users and developers.`, "error");
-          return;
-        }
-
-        setAuthState(data.access_token, data.user);
-        closeAuthModal();
-        if (data.mfa_enrollment_required && !data.user?.mfa_enabled) {
-          showToast(data.message || "Platform policy requires MFA enrollment. Please configure 2FA now.", "warning");
-          if (data.user?.role === 'admin') {
-            switchNavTab('admin');
-            switchAdminSubTab('mfa');
-            openMfaSetupModal('admin');
-          } else {
-            switchNavTab('settings');
-            openMfaSetupModal('user');
-          }
-        } else {
-          showToast(`Welcome back, ${data.user.full_name || data.user.email}!`, "success");
-        }
+        completeVerifiedAuthResponse(data, currentAuthTabMode);
       } catch (err) {
         showAuthAlert(`Network error: ${err.message}`, "error");
       } finally {
@@ -3323,6 +3319,11 @@ shieldci_audit:
           return;
         }
 
+        if (data.email_verification_required || !data.access_token) {
+          openEmailVerificationModal(email, data.verification_token, role === 'admin' ? 'admin' : 'login', data);
+          return;
+        }
+
         setAuthState(data.access_token, data.user);
         closeAuthModal();
         if (data.user.role === 'admin') {
@@ -3336,6 +3337,233 @@ shieldci_audit:
       } finally {
         btn.disabled = false;
         btn.innerHTML = originalText;
+      }
+    }
+
+    // ==========================================
+    // EMAIL CONFIRMATION SUBSYSTEM (Signup & First Login)
+    // ==========================================
+    let currentEmailVerifyToken = null;
+    let currentEmailVerifyEmail = '';
+    let currentEmailVerifyRoleMode = 'login';
+
+    function completeVerifiedAuthResponse(data, roleMode = 'login') {
+      if (data.mfa_required) {
+        closeAuthModal();
+        openMfaChallengeModal(data.mfa_token, roleMode, (verifyData) => {
+          if (roleMode === 'admin' && verifyData.user?.role !== 'admin') {
+            showToast(`Access Denied: Account '${verifyData.user.email}' is a ${verifyData.user.role}. Administrator login is strictly disabled for other users.`, "error");
+            return;
+          }
+          setAuthState(verifyData.access_token, verifyData.user);
+          showToast(`Welcome, ${verifyData.user.full_name || verifyData.user.email}!`, "success");
+          if (verifyData.user.role === 'admin' && roleMode === 'admin') {
+            switchNavTab('admin');
+          }
+        });
+        return;
+      }
+
+      if (roleMode === 'admin' && data.user?.role !== 'admin') {
+        showAuthAlert(`Access Denied: Account '${data.user?.email || ''}' is a ${data.user?.role || 'developer'}. Administrator login is strictly disabled for other users and developers.`, "error");
+        return;
+      }
+
+      if (data.access_token && data.user) {
+        setAuthState(data.access_token, data.user);
+        closeAuthModal();
+        if (data.mfa_enrollment_required && !data.user?.mfa_enabled) {
+          showToast(data.message || "Platform policy requires MFA enrollment. Please configure 2FA now.", "warning");
+          if (data.user?.role === 'admin') {
+            switchNavTab('admin');
+            switchAdminSubTab('mfa');
+            openMfaSetupModal('admin');
+          } else {
+            switchNavTab('settings');
+            openMfaSetupModal('user');
+          }
+        } else {
+          showToast(data.message || `Welcome, ${data.user.full_name || data.user.email}!`, "success");
+        }
+      }
+    }
+
+    function openEmailVerificationModal(email, verificationToken, roleMode = 'login', apiData = null) {
+      currentEmailVerifyEmail = (email || '').trim();
+      currentEmailVerifyToken = verificationToken || null;
+      currentEmailVerifyRoleMode = roleMode === 'admin' ? 'admin' : 'login';
+
+      openAuthModal('verify_email');
+
+      const emailEl = document.getElementById('emailVerifyTargetEmail');
+      const codeInput = document.getElementById('emailVerifyCodeInput');
+      const demoBox = document.getElementById('emailVerifyDemoBox');
+      const dispCode = document.getElementById('emailVerifyDispCode');
+
+      if (emailEl) emailEl.textContent = currentEmailVerifyEmail;
+      if (codeInput) codeInput.value = '';
+
+      if (apiData && apiData.verification_code) {
+        if (dispCode) dispCode.textContent = apiData.verification_code;
+        if (demoBox) demoBox.classList.remove('hidden');
+        if (codeInput) codeInput.value = apiData.verification_code;
+      } else {
+        if (dispCode) dispCode.textContent = '------';
+        if (demoBox) demoBox.classList.add('hidden');
+      }
+
+      showAuthAlert(
+        apiData?.message || `Confirmation email sent to ${currentEmailVerifyEmail}. Enter the 6-digit code or click the email confirmation link.`,
+        "success"
+      );
+      setTimeout(() => document.getElementById('emailVerifyCodeInput')?.focus(), 60);
+    }
+
+    function cancelEmailVerificationFlow() {
+      currentEmailVerifyToken = null;
+      switchAuthTab(currentEmailVerifyRoleMode === 'admin' ? 'admin' : 'login');
+    }
+
+    function autoFillEmailVerifyCode() {
+      const disp = document.getElementById('emailVerifyDispCode');
+      const input = document.getElementById('emailVerifyCodeInput');
+      if (disp && input && disp.textContent && disp.textContent !== '------') {
+        input.value = disp.textContent.trim();
+        showToast("Confirmation code auto-filled!", "info");
+        input.focus();
+      }
+    }
+
+    async function handleEmailVerificationSubmit(event) {
+      event.preventDefault();
+      const code = (document.getElementById('emailVerifyCodeInput')?.value || '').trim();
+      const btn = document.getElementById('emailVerifySubmitBtn');
+      const originalText = btn ? btn.innerHTML : '';
+
+      if (!currentEmailVerifyToken) {
+        showAuthAlert("Confirmation session expired. Click 'Resend Confirmation Email' to receive a new code.", "error");
+        return;
+      }
+      if (!code) {
+        showAuthAlert("Please enter the 6-digit confirmation code from your email.", "error");
+        return;
+      }
+
+      if (btn) {
+        btn.disabled = true;
+        btn.innerHTML = `<i class="fa-solid fa-circle-notch animate-spin"></i> <span>Confirming Email...</span>`;
+      }
+      hideAuthAlert();
+
+      try {
+        const res = await fetch('/api/auth/email/confirm', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            verification_token: currentEmailVerifyToken,
+            code: code
+          })
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          const detail = data.detail || "Invalid confirmation code. Please check your email and try again.";
+          if (res.status === 429 || detail.toLowerCase().includes('expired') || detail.toLowerCase().includes('already been used')) {
+            currentEmailVerifyToken = null;
+          }
+          showAuthAlert(detail, "error");
+          return;
+        }
+
+        currentEmailVerifyToken = null;
+        completeVerifiedAuthResponse(data, currentEmailVerifyRoleMode);
+      } catch (err) {
+        showAuthAlert(`Network error: ${err.message}`, "error");
+      } finally {
+        if (btn) {
+          btn.disabled = false;
+          btn.innerHTML = originalText;
+        }
+      }
+    }
+
+    async function resendVerificationEmail() {
+      const btn = document.getElementById('emailVerifyResendBtn');
+      const originalText = btn ? btn.innerHTML : '';
+      if (!currentEmailVerifyToken && !currentEmailVerifyEmail) {
+        showAuthAlert("Please sign in again to request a new confirmation email.", "error");
+        return;
+      }
+
+      if (btn) {
+        btn.disabled = true;
+        btn.innerHTML = `<i class="fa-solid fa-spinner fa-spin text-[10px]"></i> Sending...`;
+      }
+
+      try {
+        const res = await fetch('/api/auth/email/resend', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            verification_token: currentEmailVerifyToken,
+            email: currentEmailVerifyEmail || null
+          })
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          showAuthAlert(data.detail || "Unable to resend confirmation email.", "error");
+          return;
+        }
+        if (data.verification_token) {
+          currentEmailVerifyToken = data.verification_token;
+        }
+        const demoBox = document.getElementById('emailVerifyDemoBox');
+        const dispCode = document.getElementById('emailVerifyDispCode');
+        const codeInput = document.getElementById('emailVerifyCodeInput');
+        if (data.verification_code) {
+          if (dispCode) dispCode.textContent = data.verification_code;
+          if (demoBox) demoBox.classList.remove('hidden');
+          if (codeInput) codeInput.value = data.verification_code;
+        }
+        showAuthAlert(data.message || `A fresh confirmation email has been sent to ${currentEmailVerifyEmail}.`, "success");
+      } catch (err) {
+        showAuthAlert(`Network error: ${err.message}`, "error");
+      } finally {
+        if (btn) {
+          btn.disabled = false;
+          btn.innerHTML = originalText;
+        }
+      }
+    }
+
+    async function handleVerifyEmailLinkOnLoad() {
+      const params = new URLSearchParams(window.location.search || '');
+      const verifyToken = (params.get('verify_email') || '').trim();
+      if (!verifyToken) {
+        return;
+      }
+
+      params.delete('verify_email');
+      const remaining = params.toString();
+      const cleanUrl = `${window.location.pathname}${remaining ? '?' + remaining : ''}${window.location.hash || ''}`;
+      window.history.replaceState({}, document.title, cleanUrl);
+
+      showToast("Confirming your ShieldCI email address...", "info");
+      try {
+        const res = await fetch('/api/auth/email/confirm', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ token: verifyToken })
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          openAuthModal('login');
+          showAuthAlert(data.detail || "Confirmation link is invalid or expired. Please sign in to request a new confirmation email.", "error");
+          return;
+        }
+        completeVerifiedAuthResponse(data, data.user?.role === 'admin' ? 'admin' : 'login');
+      } catch (err) {
+        openAuthModal('login');
+        showAuthAlert(`Failed to confirm email link: ${err.message}`, "error");
       }
     }
 
@@ -4496,7 +4724,10 @@ shieldci_audit:
                 ${escapeHtml(initial)}
               </div>
               <div>
-                <div class="font-bold text-white">${escapeHtml(u.full_name || 'Anonymous User')}</div>
+                <div class="font-bold text-white flex items-center gap-1.5 flex-wrap">
+                  <span>${escapeHtml(u.full_name || 'Anonymous User')}</span>
+                  ${u.email_verified === false ? `<span class="px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold bg-amber-500/15 text-amber-300 border border-amber-500/30">Unverified</span>` : ''}
+                </div>
                 <div class="text-xs text-slate-400 font-mono">${escapeHtml(u.email)}</div>
               </div>
             </div>
@@ -4814,6 +5045,11 @@ shieldci_audit:
           throw new Error(data.detail || "Authentication failed. Please check credentials.");
         }
 
+        if (data.email_verification_required) {
+          openEmailVerificationModal(email, data.verification_token, 'user', data);
+          return;
+        }
+
         if (data.mfa_required) {
           openMfaChallengeModal(data.mfa_token, 'user', (verifyData) => {
             setAuthState(verifyData.access_token, verifyData.user);
@@ -4860,6 +5096,10 @@ shieldci_audit:
         });
         const data = await res.json();
         if (!res.ok) throw new Error(data.detail || "Sign up failed");
+        if (data.email_verification_required || !data.access_token) {
+          openEmailVerificationModal(email, data.verification_token, 'user', data);
+          return;
+        }
         setAuthState(data.access_token, data.user);
         if (data.user.role === 'admin') {
           switchNavTab('admin');
@@ -6571,6 +6811,7 @@ shieldci_audit:
       initThemeState();
       initShowcaseState();
       initAuth();
+      handleVerifyEmailLinkOnLoad();
       fetchQuota();
       fetchOverviewStats();
       renderPresets('repository');
@@ -6831,7 +7072,11 @@ const SC_HANDLERS = {
   h_217: function(event) { switchUserSettingsInnerTab('general') },
   h_218: function(event) { switchUserSettingsInnerTab('history') },
   h_219: function(event) { loadUserScanHistory() },
-  h_220: function(event) { loadUserScanHistory() }
+  h_220: function(event) { loadUserScanHistory() },
+  h_221: function(event) { handleEmailVerificationSubmit(event) },
+  h_222: function(event) { resendVerificationEmail() },
+  h_223: function(event) { cancelEmailVerificationFlow() },
+  h_224: function(event) { autoFillEmailVerifyCode() }
 };
 
 const SC_ACTIONS = {
