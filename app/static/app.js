@@ -4328,7 +4328,7 @@ shieldci_audit:
     // ==============================================================
     let adminUsersList = [];
 
-    async function loadAdminUsers() {
+    async function loadAdminUsers(showFeedback = false) {
       if (!currentUser || currentUser.role !== 'admin') {
         return;
       }
@@ -4339,6 +4339,11 @@ shieldci_audit:
       const statAdmins = document.getElementById('adminStatAdmins');
       const statDevs = document.getElementById('adminStatDevelopers');
       const statCurrent = document.getElementById('adminStatCurrentAdmin');
+      const refreshBtn = document.getElementById('adminUsersRefreshBtn');
+      const refreshIcon = document.getElementById('adminUsersRefreshIcon');
+
+      if (refreshBtn) refreshBtn.disabled = true;
+      if (refreshIcon) refreshIcon.classList.add('fa-spin');
 
       if (tbody) {
         tbody.innerHTML = `<tr><td colspan="8" class="px-5 py-12 text-center text-slate-500"><i class="fa-solid fa-spinner fa-spin mr-2"></i> Querying system user directory...</td></tr>`;
@@ -4353,7 +4358,8 @@ shieldci_audit:
         const res = await fetch('/api/admin/users?limit=500', {
           headers: {
             'Authorization': `Bearer ${token}`
-          }
+          },
+          cache: 'no-store'
         });
 
         if (res.status === 401) {
@@ -4385,12 +4391,21 @@ shieldci_audit:
         if (statAdmins) statAdmins.textContent = admins;
         if (statDevs) statDevs.textContent = devs;
 
-        renderAdminUsersTable(adminUsersList);
+        filterAdminUsersTable();
+        if (showFeedback) {
+          showToast(`User directory refreshed (${total} ${total === 1 ? 'user' : 'users'}).`, "info");
+        }
       } catch (err) {
         console.error("Failed to load admin users:", err);
         if (tbody) {
           tbody.innerHTML = `<tr><td colspan="8" class="px-5 py-8 text-center text-rose-400"><i class="fa-solid fa-circle-exclamation mr-2"></i> Failed to load directory: ${escapeHtml(err.message)}</td></tr>`;
         }
+        if (showFeedback) {
+          showToast(`Failed to refresh user directory: ${err.message}`, "error");
+        }
+      } finally {
+        if (refreshBtn) refreshBtn.disabled = false;
+        if (refreshIcon) refreshIcon.classList.remove('fa-spin');
       }
     }
 
@@ -6692,7 +6707,7 @@ const SC_HANDLERS = {
   h_106: function(event) { handleAdminInlineSignup(event) },
   h_107: function(event) { toggleAuthPassword('adminInlineSignupPassword', 'adminInlineSignupEye') },
   h_108: function(event) { openAdminLoginModal() },
-  h_109: function(event) { loadAdminUsers() },
+  h_109: function(event) { loadAdminUsers(true) },
   h_110: function(event) { openAdminCreateModal() },
   h_111: function(event) { switchAdminSubTab('overview') },
   h_112: function(event) { switchAdminSubTab('users') },

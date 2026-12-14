@@ -276,6 +276,14 @@ def test_user_section_settings_mfa_and_account_deletion():
     assert 'id="adminSubPanel-history"' not in html
     assert html.index('id="headerSettingsBtn"') < html.index('title="Sign Out of ShieldCI"')
 
+    # Verify User Directory & RBAC panel includes its Refresh button
+    users_panel_pos = html.index('id="adminSubPanel-users"')
+    schedules_panel_pos = html.index('id="adminSubPanel-schedules"')
+    refresh_btn_pos = html.index('id="adminUsersRefreshBtn"')
+    assert users_panel_pos < refresh_btn_pos < schedules_panel_pos
+    assert 'id="adminUsersRefreshIcon"' in html
+    assert "loadAdminUsers(true)" in js
+
     # Verify History lives inside Settings section
     settings_panel_pos = html.index('id="userSubPanel-settings"')
     assert html.index('id="userSettingsSubTab-history"') > settings_panel_pos
