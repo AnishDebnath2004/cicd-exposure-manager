@@ -2077,7 +2077,7 @@ python -m app.cli db postgresql://readonly:pass@db.internal:5432/app</code></pre
               <span class="text-[11px] text-slate-400 font-mono">Output: .patch, JSON, PDF</span>
               <button data-sc-click="h_27"
                 class="px-3.5 py-1.5 rounded-xl text-xs font-bold bg-purple-600/30 hover:bg-purple-600 text-purple-200 hover:text-white border border-purple-500/40 transition flex items-center gap-1.5 shadow-sm cursor-pointer">
-                <i class="fa-solid fa-clock-rotate-left text-purple-300"></i> View Portal &amp; History
+                <i class="fa-solid fa-clock-rotate-left text-purple-300"></i> View History
               </button>
             </div>
           </div>
@@ -2548,9 +2548,9 @@ python -m app.cli db postgresql://readonly:pass@db.internal:5432/app</code></pre
             class="px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all flex items-center gap-2 bg-gradient-to-r from-indigo-600 to-indigo-500 text-white shadow-md shadow-indigo-600/25 border border-indigo-400/40">
             <i class="fa-solid fa-sliders"></i> <span>Account, MFA &amp; Themes</span>
           </button>
-          <button type="button" data-sc-click="h_40" id="userSubTab-portal"
+          <button type="button" data-sc-click="h_218" id="userSettingsSubTab-history"
             class="px-3.5 py-1.5 rounded-xl text-xs font-semibold text-slate-400 hover:text-slate-200 hover:bg-surface-850 transition-all flex items-center gap-2">
-            <i class="fa-solid fa-circle-nodes text-purple-400"></i> <span>User Portal &amp; History</span>
+            <i class="fa-solid fa-clock-rotate-left text-indigo-400"></i> <span>History</span>
           </button>
         </div>
 
@@ -2760,357 +2760,56 @@ python -m app.cli db postgresql://readonly:pass@db.internal:5432/app</code></pre
         </div>
         </div>
 
-      <!-- Subpanel 4: User Portal (Self-Service Audit & Personal History) -->
-      <div id="userSubPanel-portal" class="hidden space-y-8">
-        <!-- User Portal Header -->
-        <section
-          class="glass-card rounded-2xl p-6 sm:p-8 shadow-2xl relative overflow-hidden border border-emerald-500/30">
-          <div class="absolute -right-16 -top-16 w-64 h-64 bg-emerald-500/15 rounded-full blur-3xl pointer-events-none">
-          </div>
-          <div class="absolute -left-16 -bottom-16 w-64 h-64 bg-sky-500/10 rounded-full blur-3xl pointer-events-none">
-          </div>
-
-          <div
-            class="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-6 pb-4 border-b border-slate-800/80">
+        <!-- Settings Inner Panel 2: Personal Scan History -->
+        <div id="userSettingsSubPanel-history" class="hidden space-y-6">
+          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div>
-              <div class="flex items-center gap-2 mb-1">
-                <span
-                  class="px-2.5 py-0.5 rounded-full text-[10px] font-mono font-bold uppercase bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 tracking-wider">
-                  <i class="fa-solid fa-user-shield text-[9px] mr-1"></i> User Portal &bull; Self-Service Audit
-                </span>
-                <span class="text-xs text-slate-500">&bull; Repositories &bull; Websites &bull; Databases</span>
-              </div>
-              <h2 class="text-xl font-bold text-white flex items-center gap-2.5">
-                <i class="fa-solid fa-circle-nodes text-emerald-400"></i> User Security Portal
-              </h2>
-              <p class="text-sm text-slate-400 mt-1">
-                Submit your Git repository URL, website URL, or database connection to run an instant exposure audit and
-                view comprehensive security findings.
-              </p>
+              <h3 class="text-base font-bold text-white flex items-center gap-2">
+                <i class="fa-solid fa-clock-rotate-left text-indigo-400"></i> Scan History Timeline
+              </h3>
+              <p class="text-xs text-slate-400 mt-1">Audit trail of your Repositories, Websites, and Databases over time.</p>
             </div>
-
-            <!-- User Session Pill / Login status -->
-            <div id="userSectionAuthStatus" class="self-start md:self-auto">
-              <!-- Dynamically populated: Guest or User welcome badge -->
-            </div>
-          </div>
-
-          <!-- ShieldCI Unified Authentication Card (Shown if not signed in) -->
-          <div id="userGuestAuthCard"
-            class="p-6 rounded-2xl bg-surface-950/80 border border-indigo-500/30 shadow-xl space-y-4 mb-6">
-            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-800 pb-3">
-              <div>
-                <h3 class="text-sm font-bold text-white flex items-center gap-2">
-                  <i class="fa-solid fa-shield-halved text-indigo-400"></i> ShieldCI Account Access
-                </h3>
-                <p class="text-xs text-slate-400">Sign in or create an account to unlock all Domain workstations and the
-                  User Audit Portal.</p>
-              </div>
-              <div class="flex items-center gap-2">
-                <div class="flex p-1 bg-surface-900 rounded-xl border border-slate-800">
-                  <button data-sc-click="h_58" id="userAuthTabBtn-login"
-                    class="px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all bg-indigo-600 text-white shadow-sm">
-                    Sign In
-                  </button>
-                  <button data-sc-click="h_59" id="userAuthTabBtn-signup"
-                    class="px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all text-slate-400 hover:text-slate-200">
-                    Create Account
-                  </button>
-                </div>
-                <button type="button" data-sc-click="h_7"
-                  class="hidden sm:inline-flex px-3 py-1.5 rounded-xl text-xs font-medium text-slate-300 hover:text-white bg-surface-900 border border-slate-700/80 hover:border-slate-600 transition items-center gap-1.5"
-                  title="Open Dialog">
-                  <i class="fa-solid fa-window-restore text-indigo-400 text-[10px]"></i> Dialog
-                </button>
-              </div>
-            </div>
-
-            <!-- Alert notification for user auth -->
-            <div id="userAuthAlert"
-              class="hidden p-3 rounded-xl text-xs flex items-start gap-2.5 bg-rose-500/10 text-rose-300 border border-rose-500/30">
-              <i class="fa-solid fa-circle-exclamation mt-0.5 text-rose-400"></i>
-              <span id="userAuthAlertMsg" class="flex-1 font-medium"></span>
-            </div>
-
-            <!-- Inline User Login Form -->
-            <form id="userLoginForm" data-sc-submit="h_60" class="space-y-4">
-              <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label class="block text-xs font-semibold text-slate-300 mb-1">Email Address</label>
-                  <input id="userLoginEmail" type="email" required placeholder="you@company.com" autocomplete="username"
-                    class="w-full bg-surface-900 border border-slate-700/80 rounded-xl px-3.5 py-2 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-indigo-500 font-mono" />
-                </div>
-                <div>
-                  <div class="flex items-center justify-between mb-1">
-                    <label class="block text-xs font-semibold text-slate-300">Password</label>
-                    <button type="button"
-                      data-sc-click="h_61"
-                      class="text-[11px] text-indigo-400 hover:text-indigo-300 hover:underline flex items-center gap-1 font-sans">
-                      <i class="fa-solid fa-key text-[10px]"></i> Forgot password?
-                    </button>
-                  </div>
-                  <input id="userLoginPassword" type="password" required placeholder="••••••••" autocomplete="current-password"
-                    class="w-full bg-surface-900 border border-slate-700/80 rounded-xl px-3.5 py-2 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-indigo-500 font-mono" />
-                </div>
-              </div>
-              <div class="flex items-center justify-between">
-                <button type="button"
-                  data-sc-click="h_61"
-                  class="text-xs text-indigo-400 hover:text-indigo-300 hover:underline flex items-center gap-1.5 font-medium">
-                  <i class="fa-solid fa-unlock-keyhole text-[11px]"></i> <span>Forgot Password?</span>
-                </button>
-                <button id="userLoginBtn" type="submit"
-                  class="px-5 py-2 rounded-xl font-bold text-xs bg-indigo-600 hover:bg-indigo-500 text-white shadow-md shadow-indigo-600/30 transition flex items-center gap-1.5">
-                  <i class="fa-solid fa-arrow-right-to-bracket"></i> Sign In to ShieldCI
-                </button>
-              </div>
-            </form>
-
-            <!-- Inline User Sign Up Form -->
-            <form id="userSignupForm" data-sc-submit="h_62" class="hidden space-y-4">
-              <div class="grid grid-cols-1 sm:grid-cols-4 gap-3">
-                <div>
-                  <label class="block text-xs font-semibold text-slate-300 mb-1">Full Name</label>
-                  <input id="userSignupName" type="text" placeholder="Jane Doe" autocomplete="name"
-                    class="w-full bg-surface-900 border border-slate-700/80 rounded-xl px-3.5 py-2 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-indigo-500 font-sans" />
-                </div>
-                <div>
-                  <label class="block text-xs font-semibold text-slate-300 mb-1">Email Address <span
-                      class="text-rose-400">*</span></label>
-                  <input id="userSignupEmail" type="email" required placeholder="jane@company.com" autocomplete="username"
-                    class="w-full bg-surface-900 border border-slate-700/80 rounded-xl px-3.5 py-2 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-indigo-500 font-mono" />
-                </div>
-                <div>
-                  <label class="block text-xs font-semibold text-slate-300 mb-1">Password <span
-                      class="text-rose-400">*</span> (min 8 chars)</label>
-                  <input id="userSignupPassword" type="password" required minlength="8" placeholder="••••••••" autocomplete="new-password"
-                    class="w-full bg-surface-900 border border-slate-700/80 rounded-xl px-3.5 py-2 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-indigo-500 font-mono" />
-                </div>
-                <div>
-                  <label class="block text-xs font-semibold text-slate-300 mb-1">Account Role <span
-                      class="text-rose-400">*</span></label>
-                  <select id="userSignupRole"
-                    class="w-full bg-surface-900 border border-slate-700/80 rounded-xl px-3.5 py-2 text-xs text-slate-100 focus:outline-none focus:border-indigo-500 font-sans">
-                    <option value="developer" selected>Developer</option>
-                    <option value="admin">Administrator (Restricted to Owner)</option>
-                  </select>
-                </div>
-              </div>
-              <div class="flex items-center justify-between">
-                <span class="text-[11px] text-slate-400"><i class="fa-solid fa-circle-check text-emerald-400 mr-1"></i>
-                  Multi-domain workstations and full governance available based on role.</span>
-                <button id="userSignupBtn" type="submit"
-                  class="px-5 py-2 rounded-xl font-bold text-xs bg-gradient-to-r from-indigo-600 via-indigo-500 to-indigo-600 hover:from-indigo-500 hover:to-indigo-400 text-white shadow-md shadow-indigo-600/30 transition flex items-center gap-1.5">
-                  <i class="fa-solid fa-user-plus"></i> Create ShieldCI Account
-                </button>
-              </div>
-            </form>
-          </div>
-
-          <!-- 3-in-1 Simple Target Input Widget -->
-          <div class="space-y-5">
-            <!-- Target Type Selector -->
-            <div>
-              <label class="block text-xs font-bold uppercase tracking-wider text-slate-400 mb-2">Select Target
-                Type:</label>
-              <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <button type="button" data-sc-click="h_67" id="userTargetBtn-repository"
-                  class="p-3.5 rounded-xl border-2 border-emerald-500 bg-emerald-950/20 text-white font-bold text-xs flex items-center gap-2.5 transition">
-                  <div
-                    class="w-7 h-7 rounded-lg bg-emerald-600/30 text-emerald-300 flex items-center justify-center text-sm">
-                    <i class="fa-solid fa-code-branch"></i>
-                  </div>
-                  <div class="text-left">
-                    <div class="text-xs font-bold text-white">Repository URL</div>
-                    <div class="text-[10px] text-slate-400 font-normal">Git Codebase</div>
-                  </div>
-                </button>
-                <button type="button" data-sc-click="h_68" id="userTargetBtn-website"
-                  class="p-3.5 rounded-xl border-2 border-slate-800 hover:border-slate-700 bg-surface-900/70 text-slate-300 font-bold text-xs flex items-center gap-2.5 transition">
-                  <div class="w-7 h-7 rounded-lg bg-sky-600/20 text-sky-400 flex items-center justify-center text-sm"><i
-                      class="fa-solid fa-globe"></i></div>
-                  <div class="text-left">
-                    <div class="text-xs font-bold text-white">Website / API URL</div>
-                    <div class="text-[10px] text-slate-400 font-normal">Public Endpoint</div>
-                  </div>
-                </button>
-                <button type="button" data-sc-click="h_69" id="userTargetBtn-database"
-                  class="p-3.5 rounded-xl border-2 border-slate-800 hover:border-slate-700 bg-surface-900/70 text-slate-300 font-bold text-xs flex items-center gap-2.5 transition">
-                  <div
-                    class="w-7 h-7 rounded-lg bg-indigo-600/20 text-indigo-400 flex items-center justify-center text-sm">
-                    <i class="fa-solid fa-database"></i>
-                  </div>
-                  <div class="text-left">
-                    <div class="text-xs font-bold text-white">Database URL</div>
-                    <div class="text-[10px] text-slate-400 font-normal">Connection URI / Host</div>
-                  </div>
-                </button>
-              </div>
-            </div>
-
-            <!-- Single Input Field -->
-            <div class="space-y-2">
-              <label id="userTargetInputLabel"
-                class="block text-xs font-semibold text-slate-300 flex items-center gap-1.5">
-                <i id="userTargetInputIcon" class="fa-solid fa-code-branch text-emerald-400"></i> Enter Git Repository
-                URL:
-              </label>
-              <div class="relative">
-                <input type="text" id="userTargetInput" placeholder="https://github.com/owner/repo.git"
-                  class="w-full bg-surface-950 border border-slate-700/80 rounded-xl pl-4 pr-4 py-3.5 text-sm text-slate-100 placeholder-slate-500 focus:outline-none focus:border-emerald-500 font-mono transition-all">
-              </div>
-              <p id="userTargetInputHint" class="text-xs text-slate-400">Enter the HTTPS or Git clone link of the
-                repository you want to audit.</p>
-            </div>
-
-            <!-- Run Audit Button -->
-            <div class="flex items-center justify-between pt-2">
-              <span class="text-xs text-slate-500"><i class="fa-solid fa-shield-check text-emerald-400 mr-1"></i> Full
-                exposure scans complete in seconds.</span>
-              <button data-sc-click="h_70" id="userScanBtn"
-                class="px-8 py-3.5 bg-gradient-to-r from-emerald-600 via-emerald-500 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-bold text-sm rounded-xl transition duration-200 flex items-center justify-center gap-2.5 shadow-lg shadow-emerald-600/30 hover:scale-[1.01] active:scale-[0.99]">
-                <i class="fa-solid fa-bolt text-amber-300"></i> Run Security Scan
-              </button>
-            </div>
-
-            <!-- User Progress Indicator -->
-            <div id="userScanProgressBox" class="hidden mt-4 pt-4 border-t border-slate-800">
-              <div class="flex items-center justify-between text-xs mb-2">
-                <span id="userScanProgressMsg" class="font-medium text-emerald-400 flex items-center gap-2">
-                  <i class="fa-solid fa-spinner fa-spin"></i> Running security audit on target...
-                </span>
-                <span class="text-slate-500 font-mono">User Audit</span>
-              </div>
-              <div class="w-full bg-surface-950 rounded-full h-2 overflow-hidden border border-slate-800">
-                <div id="userScanProgressBar"
-                  class="bg-gradient-to-r from-emerald-500 via-teal-500 to-sky-500 h-full w-1/3 transition-all duration-500">
-                </div>
-              </div>
-            </div>
-          </div>
-        </section>
-
-        <!-- ========================================== -->
-        <!-- USER SCAN OUTPUT RESULTS VIEW              -->
-        <!-- ========================================== -->
-        <div id="userResultsArea" class="hidden space-y-6">
-
-          <!-- Summary Header Card -->
-          <div
-            class="glass-card rounded-2xl p-6 border border-slate-800 flex flex-col md:flex-row md:items-center justify-between gap-4 shadow-xl">
-            <div class="flex items-center gap-4">
-              <div id="userResIcon"
-                class="w-12 h-12 rounded-xl bg-emerald-600/20 text-emerald-400 border border-emerald-500/30 flex items-center justify-center text-xl shadow-inner">
-                <i class="fa-solid fa-shield-halved"></i>
-              </div>
-              <div>
-                <div class="flex items-center gap-2.5 flex-wrap">
-                  <h3 id="userResTargetName" class="text-lg font-bold text-white tracking-tight">sample_target</h3>
-                  <span id="userResTypeBadge"
-                    class="text-[10px] font-bold px-2.5 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/30 font-mono uppercase">REPOSITORY</span>
-                </div>
-                <p id="userResTargetPath" class="text-xs text-slate-400 font-mono truncate max-w-xl mt-0.5">Target
-                  audited</p>
-              </div>
-            </div>
-
-            <div class="flex items-center gap-2 flex-wrap">
-              <button data-sc-click="h_71"
-                class="px-4 py-2 bg-gradient-to-r from-rose-600 via-rose-500 to-pink-500 hover:from-rose-500 hover:to-pink-400 text-white font-bold text-xs rounded-xl shadow-md shadow-rose-600/30 border border-rose-400/40 transition-all flex items-center gap-1.5 cursor-pointer">
-                <i class="fa-solid fa-file-pdf"></i> Download PDF Report
-              </button>
-              <button data-sc-click="h_72"
-                class="px-3.5 py-2 bg-surface-850 hover:bg-surface-800 border border-slate-700/80 rounded-xl text-xs font-semibold text-slate-200 transition-all flex items-center gap-1.5 shadow-sm cursor-pointer">
-                <i class="fa-solid fa-shield-virus text-indigo-400"></i> Download SARIF
-              </button>
-              <button data-sc-click="h_73"
-                class="px-3.5 py-2 bg-surface-850 hover:bg-surface-800 border border-slate-700/80 rounded-xl text-xs font-semibold text-slate-200 transition-all flex items-center gap-1.5 shadow-sm cursor-pointer">
-                <i class="fa-solid fa-file-code text-sky-400"></i> Download JSON
-              </button>
-              <button data-sc-click="h_74"
-                class="px-3.5 py-2 bg-surface-850 hover:bg-surface-800 border border-slate-700/80 rounded-xl text-xs font-semibold text-slate-200 transition-all flex items-center gap-1.5 shadow-sm cursor-pointer">
-                <i class="fa-solid fa-table text-emerald-400"></i> Download CSV
+            <div class="flex items-center gap-2">
+              <select id="userHistoryFilterType" data-sc-change="h_219"
+                class="bg-surface-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-200">
+                <option value="">All Security Domains</option>
+                <option value="repository">Domain 1: Code &amp; CI/CD</option>
+                <option value="website">Domain 2: Web &amp; API Perimeter</option>
+                <option value="database">Domain 3: Database &amp; Cloud</option>
+              </select>
+              <button type="button" data-sc-click="h_220" id="userHistoryRefreshBtn"
+                class="px-4 py-2 bg-surface-850 hover:bg-surface-800 border border-slate-700/80 rounded-xl text-xs font-semibold text-slate-200 transition-all flex items-center gap-2">
+                <i class="fa-solid fa-rotate"></i> Refresh
               </button>
             </div>
           </div>
 
-          <!-- 4 Key Metric Cards for User -->
-          <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
-            <!-- Card 1: Score & Grade -->
-            <div class="glass-card rounded-2xl p-5 border border-slate-800 flex flex-col justify-between">
-              <span class="text-xs font-semibold uppercase tracking-wider text-slate-400">Security Exposure Score</span>
-              <div class="flex items-baseline gap-2 my-2">
-                <span id="userResPesScore" class="text-4xl font-black text-rose-500 font-mono">0</span>
-                <span class="text-slate-500 text-sm">/ 100</span>
-              </div>
-              <span id="userResRiskGrade"
-                class="text-xs font-bold px-2.5 py-0.5 rounded-md bg-rose-500/10 text-rose-400 border border-rose-500/30 w-fit">Grade
-                F</span>
-            </div>
-
-            <!-- Card 2: Security Gate -->
-            <div class="glass-card rounded-2xl p-5 border border-slate-800 flex flex-col justify-between">
-              <span class="text-xs font-semibold uppercase tracking-wider text-slate-400">Policy Compliance Gate</span>
-              <div id="userResGateStatus" class="text-2xl font-black my-2 text-emerald-400 flex items-center gap-2">
-                <i class="fa-solid fa-circle-check"></i> PASSED
-              </div>
-              <span class="text-xs text-slate-400">Security gate evaluation</span>
-            </div>
-
-            <!-- Card 3: Total Findings -->
-            <div class="glass-card rounded-2xl p-5 border border-slate-800 flex flex-col justify-between">
-              <span class="text-xs font-semibold uppercase tracking-wider text-slate-400">Total Detected Issues</span>
-              <span id="userResTotalFindings" class="text-4xl font-black text-white font-mono my-2">0</span>
-              <span id="userResScanStats" class="text-xs text-slate-400 font-mono">Audited successfully</span>
-            </div>
-
-            <!-- Card 4: Severity Breakdown -->
-            <div class="glass-card rounded-2xl p-5 border border-slate-800 flex flex-col justify-between">
-              <span class="text-xs font-semibold uppercase tracking-wider text-slate-400">Issues By Severity</span>
-              <div class="flex items-center gap-2 my-2 text-xs font-mono font-bold flex-wrap">
-                <span class="px-2 py-0.5 rounded bg-rose-500/10 text-rose-400 border border-rose-500/30"><span
-                    id="userResCritCount">0</span> Critical</span>
-                <span class="px-2 py-0.5 rounded bg-orange-500/10 text-orange-400 border border-orange-500/30"><span
-                    id="userResHighCount">0</span> High</span>
-                <span class="px-2 py-0.5 rounded bg-yellow-500/10 text-yellow-400 border border-yellow-500/30"><span
-                    id="userResMedCount">0</span> Med</span>
-                <span class="px-2 py-0.5 rounded bg-sky-500/10 text-sky-400 border border-sky-500/30"><span
-                    id="userResLowCount">0</span> Low</span>
-              </div>
-              <span class="text-xs text-slate-500">Categorized by CVSS weight</span>
-            </div>
-          </div>
-
-          <!-- Full Findings Table for User -->
-          <section class="glass-card rounded-2xl p-6 shadow-xl border border-slate-800 space-y-4">
-            <div class="flex items-center justify-between border-b border-slate-800 pb-3">
-              <h4 class="text-sm font-bold text-white flex items-center gap-2">
-                <i class="fa-solid fa-list-check text-emerald-400"></i> All Detected Security Findings
-              </h4>
-              <span id="userFindingsCountBadge"
-                class="text-xs font-mono px-2.5 py-0.5 rounded-full bg-slate-800 text-slate-300">0 findings</span>
-            </div>
-
+          <div class="glass-card rounded-2xl overflow-hidden shadow-xl">
             <div class="overflow-x-auto">
               <table class="w-full text-left text-sm text-slate-300">
                 <thead class="bg-surface-950 text-xs uppercase text-slate-400 border-b border-slate-800 font-mono">
                   <tr>
-                    <th class="px-4 py-3">Severity</th>
-                    <th class="px-4 py-3">Category</th>
-                    <th class="px-4 py-3">Issue &amp; Location</th>
-                    <th class="px-4 py-3">Remediation Action</th>
+                    <th class="px-5 py-3.5">Asset Name</th>
+                    <th class="px-5 py-3.5">Type</th>
+                    <th class="px-5 py-3.5">Source</th>
+                    <th class="px-5 py-3.5">Scan Date</th>
+                    <th class="px-5 py-3.5">Exposure Score</th>
+                    <th class="px-5 py-3.5">Risk Grade</th>
+                    <th class="px-5 py-3.5">Gate Status</th>
+                    <th class="px-5 py-3.5 text-right">Actions</th>
                   </tr>
                 </thead>
-                <tbody id="userFindingsTableBody" class="divide-y divide-slate-800/60 font-sans">
-                  <!-- Dynamically populated findings -->
+                <tbody id="userHistoryTableBody" class="divide-y divide-slate-800">
+                  <tr>
+                    <td colspan="8" class="px-5 py-10 text-center text-slate-500">
+                      <i class="fa-solid fa-spinner fa-spin mr-2"></i> Loading history records...
+                    </td>
+                  </tr>
                 </tbody>
               </table>
             </div>
-          </section>
-
+          </div>
         </div>
-      </div>
-
       </div>
 
     </div>

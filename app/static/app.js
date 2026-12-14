@@ -23,7 +23,7 @@ let currentScanData = null;
         currentMainTab = 'admin';
       } else if (tabName === 'home') {
         currentMainTab = 'home';
-      } else if (['domain1', 'domain2', 'domain3', 'portal', 'settings'].includes(tabName)) {
+      } else if (['domain1', 'domain2', 'domain3', 'portal', 'settings', 'history'].includes(tabName)) {
         currentMainTab = 'user';
         currentUserActiveSubTab = tabName;
       } else if (tabName === 'user') {
@@ -109,7 +109,7 @@ let currentScanData = null;
         }
 
         switchUserSubTab(currentUserActiveSubTab, true);
-        if (tabName === 'settings') {
+        if (tabName === 'settings' || tabName === 'history' || tabName === 'portal') {
           window.scrollTo({ top: 0, behavior: 'smooth' });
         }
       } else if (currentMainTab === 'docs') {
@@ -329,28 +329,28 @@ shieldci_audit:
     }
 
     function switchUserSettingsInnerTab(innerTab = 'general') {
-      const targetTab = innerTab === 'portal' ? 'portal' : 'general';
+      const targetTab = (innerTab === 'history' || innerTab === 'portal') ? 'history' : 'general';
       const generalPanel = document.getElementById('userSettingsSubPanel-general');
-      const portalPanel = document.getElementById('userSubPanel-portal');
+      const historyPanel = document.getElementById('userSettingsSubPanel-history');
       const generalBtn = document.getElementById('userSettingsSubTab-general');
-      const portalBtn = document.getElementById('userSubTab-portal');
+      const historyBtn = document.getElementById('userSettingsSubTab-history');
 
       if (generalPanel) generalPanel.classList.toggle('hidden', targetTab !== 'general');
-      if (portalPanel) portalPanel.classList.toggle('hidden', targetTab !== 'portal');
+      if (historyPanel) historyPanel.classList.toggle('hidden', targetTab !== 'history');
 
       if (generalBtn) {
         generalBtn.className = targetTab === 'general'
           ? "px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all flex items-center gap-2 bg-gradient-to-r from-indigo-600 to-indigo-500 text-white shadow-md shadow-indigo-600/25 border border-indigo-400/40"
           : "px-3.5 py-1.5 rounded-xl text-xs font-semibold text-slate-400 hover:text-slate-200 hover:bg-surface-850 transition-all flex items-center gap-2";
       }
-      if (portalBtn) {
-        portalBtn.className = targetTab === 'portal'
-          ? "px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all flex items-center gap-2 bg-gradient-to-r from-purple-600 to-indigo-600 text-white shadow-md shadow-purple-600/25 border border-purple-400/40"
+      if (historyBtn) {
+        historyBtn.className = targetTab === 'history'
+          ? "px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all flex items-center gap-2 bg-gradient-to-r from-indigo-600 to-indigo-500 text-white shadow-md shadow-indigo-600/25 border border-indigo-400/40"
           : "px-3.5 py-1.5 rounded-xl text-xs font-semibold text-slate-400 hover:text-slate-200 hover:bg-surface-850 transition-all flex items-center gap-2";
       }
 
-      if (targetTab === 'portal') {
-        updateUserPortalUI();
+      if (targetTab === 'history') {
+        loadUserScanHistory();
       } else {
         updateUserSettingsUI(true);
       }
@@ -368,7 +368,7 @@ shieldci_audit:
         }
       });
 
-      const resolvedTopTab = subTab === 'portal' ? 'settings' : subTab;
+      const resolvedTopTab = (subTab === 'portal' || subTab === 'history') ? 'settings' : subTab;
       const activePanel = document.getElementById(`userSubPanel-${resolvedTopTab}`);
       const activeBtn = document.getElementById(`userSubTab-${resolvedTopTab}`);
       if (activePanel) activePanel.classList.remove('hidden');
@@ -397,8 +397,8 @@ shieldci_audit:
         currentAssetCategory = 'database';
         renderPresets('database');
         attachResultsToDomain('database');
-      } else if (subTab === 'portal') {
-        switchUserSettingsInnerTab('portal');
+      } else if (subTab === 'portal' || subTab === 'history') {
+        switchUserSettingsInnerTab('history');
       } else if (subTab === 'settings') {
         switchUserSettingsInnerTab('general');
       }
@@ -1167,9 +1167,11 @@ shieldci_audit:
     }
 
     // Scan History
-    async function loadScanHistory() {
-      const tbody = document.getElementById('historyTableBody');
-      const filterType = document.getElementById('historyFilterType').value;
+    async function fetchAndRenderScanHistory({ tbodyId, filterId }) {
+      const tbody = document.getElementById(tbodyId);
+      if (!tbody) return;
+      const filterEl = document.getElementById(filterId);
+      const filterType = filterEl ? filterEl.value : '';
       tbody.innerHTML = `<tr><td colspan="8" class="px-5 py-8 text-center text-slate-500"><i class="fa-solid fa-spinner fa-spin mr-2"></i> Fetching records...</td></tr>`;
 
       try {
@@ -1227,13 +1229,24 @@ shieldci_audit:
       }
     }
 
+    async function loadScanHistory() {
+      return fetchAndRenderScanHistory({ tbodyId: 'historyTableBody', filterId: 'historyFilterType' });
+    }
+
+    async function loadUserScanHistory() {
+      return fetchAndRenderScanHistory({ tbodyId: 'userHistoryTableBody', filterId: 'userHistoryFilterType' });
+    }
+
     async function loadAndDisplayScan(scanId) {
       try {
         const res = await fetch(`/api/scans/${scanId}`, { headers: getAuthHeaders() });
         if (!res.ok) throw new Error("Scan report not found.");
         const data = await res.json();
         currentScanData = data;
-        switchNavTab('domain1');
+        const targetTab = data.target_type === 'website'
+          ? 'domain2'
+          : (data.target_type === 'database' ? 'domain3' : 'domain1');
+        switchNavTab(targetTab);
         renderResults(data);
         showToast(`Loaded report for ${data.repo_name}`, "info");
       } catch (err) {
@@ -1248,6 +1261,7 @@ shieldci_audit:
         if (res.ok) {
           showToast("Scan record deleted", "success");
           loadScanHistory();
+          loadUserScanHistory();
           fetchOverviewStats();
         }
       } catch (err) {
@@ -6801,7 +6815,10 @@ const SC_HANDLERS = {
   h_214: function(event) { openMfaSetupModal('user') },
   h_215: function(event) { openRecoveryCodesModal('user') },
   h_216: function(event) { openMfaDisableModal('user') },
-  h_217: function(event) { switchUserSettingsInnerTab('general') }
+  h_217: function(event) { switchUserSettingsInnerTab('general') },
+  h_218: function(event) { switchUserSettingsInnerTab('history') },
+  h_219: function(event) { loadUserScanHistory() },
+  h_220: function(event) { loadUserScanHistory() }
 };
 
 const SC_ACTIONS = {

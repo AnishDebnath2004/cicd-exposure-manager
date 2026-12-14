@@ -253,8 +253,9 @@ def test_user_section_settings_mfa_and_account_deletion():
         "userSubPanel-settings",
         "userSettingsSubTab-general",
         "userSettingsSubPanel-general",
-        "userSubTab-portal",
-        "userSubPanel-portal",
+        "userSettingsSubTab-history",
+        "userSettingsSubPanel-history",
+        "userHistoryTableBody",
         "userSettingsMfaCard",
         "userMfaBadge",
         "userSectionPasswordCard",
@@ -267,17 +268,20 @@ def test_user_section_settings_mfa_and_account_deletion():
     ):
         assert f'id="{dom_id}"' in html, f"Missing User Settings / Delete DOM element: {dom_id}"
 
-    # Settings trigger lives in header right before Sign Out, not in Domain bar
+    # Settings trigger lives in header right before Sign Out, not in Domain bar; User Portal removed
     assert 'id="userSubTab-settings"' not in html
+    assert 'id="userSubTab-portal"' not in html
+    assert 'id="userSubPanel-portal"' not in html
     assert html.index('id="headerSettingsBtn"') < html.index('title="Sign Out of ShieldCI"')
 
-    # Verify User Portal & History lives inside Settings section rather than top Domain bar
+    # Verify History lives inside Settings section
     settings_panel_pos = html.index('id="userSubPanel-settings"')
-    assert html.index('id="userSubTab-portal"') > settings_panel_pos
-    assert html.index('id="userSubPanel-portal"') > settings_panel_pos
+    assert html.index('id="userSettingsSubTab-history"') > settings_panel_pos
+    assert html.index('id="userSettingsSubPanel-history"') > settings_panel_pos
 
     for fn_name in (
         "switchUserSettingsInnerTab",
+        "loadUserScanHistory",
         "updateUserSettingsUI",
         "loadUserMfa",
         "openMfaSetupModal",
