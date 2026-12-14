@@ -168,7 +168,6 @@ let currentScanData = null;
             mainContent.classList.remove('hidden');
             loadAdminUsers();
             loadSchedules();
-            loadScanHistory();
             loadSettings();
           } else {
             gateBox.classList.remove('hidden');
@@ -486,7 +485,7 @@ shieldci_audit:
     }
 
     function switchAdminSubTab(subTab) {
-      const subtabs = ['overview', 'users', 'schedules', 'history', 'settings', 'mfa'];
+      const subtabs = ['overview', 'users', 'schedules', 'settings', 'mfa'];
       subtabs.forEach(s => {
         const panel = document.getElementById(`adminSubPanel-${s}`);
         const btn = document.getElementById(`adminSubTab-${s}`);
@@ -505,7 +504,6 @@ shieldci_audit:
 
       if (subTab === 'users') loadAdminUsers();
       if (subTab === 'schedules') loadSchedules();
-      if (subTab === 'history') loadScanHistory();
       if (subTab === 'settings') loadSettings();
       if (subTab === 'mfa') loadAdminMfa();
     }
@@ -1230,7 +1228,7 @@ shieldci_audit:
     }
 
     async function loadScanHistory() {
-      return fetchAndRenderScanHistory({ tbodyId: 'historyTableBody', filterId: 'historyFilterType' });
+      return loadUserScanHistory();
     }
 
     async function loadUserScanHistory() {

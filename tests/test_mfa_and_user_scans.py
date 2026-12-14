@@ -268,10 +268,12 @@ def test_user_section_settings_mfa_and_account_deletion():
     ):
         assert f'id="{dom_id}"' in html, f"Missing User Settings / Delete DOM element: {dom_id}"
 
-    # Settings trigger lives in header right before Sign Out, not in Domain bar; User Portal removed
+    # Settings trigger lives in header right before Sign Out, not in Domain bar; User Portal & Admin Global History removed
     assert 'id="userSubTab-settings"' not in html
     assert 'id="userSubTab-portal"' not in html
     assert 'id="userSubPanel-portal"' not in html
+    assert 'id="adminSubTab-history"' not in html
+    assert 'id="adminSubPanel-history"' not in html
     assert html.index('id="headerSettingsBtn"') < html.index('title="Sign Out of ShieldCI"')
 
     # Verify History lives inside Settings section
