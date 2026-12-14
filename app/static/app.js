@@ -109,6 +109,9 @@ let currentScanData = null;
         }
 
         switchUserSubTab(currentUserActiveSubTab, true);
+        if (tabName === 'settings') {
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+        }
       } else if (currentMainTab === 'docs') {
         if (homeSec) homeSec.classList.add('hidden');
         if (userSec) userSec.classList.add('hidden');
@@ -2903,7 +2906,7 @@ shieldci_audit:
         }
       }
 
-      updateUserSettingsUI(currentMainTab === 'user' && currentUserActiveSubTab === 'settings');
+      updateUserSettingsUI(false);
     }
 
     async function initAuth() {

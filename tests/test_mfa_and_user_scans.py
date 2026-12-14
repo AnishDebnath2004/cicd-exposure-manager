@@ -330,6 +330,13 @@ def test_user_section_settings_mfa_and_account_deletion():
         assert del_res["deleted_id"] == created.id
         assert storage.get_user_by_id(created.id) is None
         assert storage.get_user_by_email(test_email) is None
+
+        # Verify serve_dashboard injects cache-busting asset query versions
+        from app.main import serve_dashboard
+        dash_resp = asyncio.run(serve_dashboard())
+        dash_body = dash_resp.body.decode("utf-8")
+        assert "/static/app.js?v=" in dash_body
+        assert "/static/tailwind.min.css?v=" in dash_body
     finally:
         if storage.get_user_by_id(created.id):
             storage.delete_user(created.id)

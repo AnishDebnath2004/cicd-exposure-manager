@@ -22,7 +22,7 @@ import urllib.parse
 from contextlib import asynccontextmanager
 from datetime import datetime
 from email.message import EmailMessage
-from typing import Any, List, Optional, Union
+from typing import Any, Dict, List, Optional, Tuple, Union
 
 
 # pyrefly: ignore [missing-import]
@@ -567,6 +567,26 @@ async def serve_google_verification_file(token: str):
     raise HTTPException(status_code=404, detail="Not found")
 
 
+_ASSET_VERSION_CACHE: Dict[str, Tuple[int, str]] = {}
+
+
+def _get_static_asset_version(filename: str) -> str:
+    """Returns a short content hash for a static asset so deploys bust stale browser/CDN caches."""
+    asset_path = os.path.join(STATIC_DIR, filename)
+    try:
+        stat_res = os.stat(asset_path)
+        mtime_ns = stat_res.st_mtime_ns
+        cached = _ASSET_VERSION_CACHE.get(filename)
+        if cached and cached[0] == mtime_ns:
+            return cached[1]
+        with open(asset_path, "rb") as f:
+            digest = hashlib.sha256(f.read()).hexdigest()[:10]
+        _ASSET_VERSION_CACHE[filename] = (mtime_ns, digest)
+        return digest
+    except Exception:
+        return "1"
+
+
 @app.get("/", response_class=HTMLResponse)
 @app.get("/index.html", response_class=HTMLResponse)
 async def serve_dashboard():
@@ -575,6 +595,11 @@ async def serve_dashboard():
         try:
             with open(index_path, "r", encoding="utf-8") as f:
                 page_html = f.read()
+
+            app_js_ver = _get_static_asset_version("app.js")
+            tw_css_ver = _get_static_asset_version("tailwind.min.css")
+            page_html = page_html.replace('src="/static/app.js"', f'src="/static/app.js?v={app_js_ver}"')
+            page_html = page_html.replace('href="/static/tailwind.min.css"', f'href="/static/tailwind.min.css?v={tw_css_ver}"')
 
             base_url = _resolve_public_base_url()
             if base_url != DEFAULT_PUBLIC_BASE_URL:
@@ -594,7 +619,10 @@ async def serve_dashboard():
             if extra_meta and "</head>" in page_html:
                 page_html = page_html.replace("</head>", "\n".join(extra_meta) + "\n</head>", 1)
 
-            return HTMLResponse(content=page_html)
+            return HTMLResponse(
+                content=page_html,
+                headers={"Cache-Control": "no-cache, no-store, must-revalidate"}
+            )
         except Exception:
             return FileResponse(index_path)
     return HTMLResponse("<h1>ShieldCI Exposure Manager API is running. UI file missing in /static/index.html</h1>")
